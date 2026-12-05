@@ -8,10 +8,17 @@
             .url = "git+https://github.com/ianprime0509/zig-xml?ref=0.2.2#4beab29d68ab308af4bd12a4fc4187c24fdad0d6",
             .hash = "xml-0.2.2-ZTbP35N4AgAN3HBgWmBp_LAQ0MIPKW17GAGMwx4DHGYK",
         },
+        .vaxis = .{
+            .url = "git+https://github.com/rockorager/libvaxis#25b4bd7371cc3c32049e103ab292a525a1ecb7a7",
+            .hash = "vaxis-0.6.0-BWNV_G8gDgCNWI48cFKWal2NROjTRQXumw3ssMDeD6jt",
+        },
     },
     .paths = .{
         "build.zig",
         "build.zig.zon",
         "src",
+        "include",
+        "apps",
+        "examples",
     },
 }

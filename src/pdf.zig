@@ -287,7 +287,7 @@ test "pdf builds with header, xref and embedded file" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inv = try model.parse(a, model.example_json);
+    const inv = try model.parseJson(a, model.example_json, null);
     // The embedded XML payload is opaque to the PDF builder; a placeholder is
     // enough to exercise the file structure here.
     const pdf = try build(a, inv, "<test/>");

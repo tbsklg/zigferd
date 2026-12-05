@@ -22,10 +22,13 @@ pub fn main(init: std.process.Init) !void {
     const json = try dir.readFileAlloc(io, input_path, gpa, .limited(16 * 1024 * 1024));
     defer gpa.free(json);
 
-    const pdf = zigferd.generate(gpa, json) catch |e| {
-        try ew.print("error: failed to generate invoice: {s}\n", .{@errorName(e)});
+    var diag: zigferd.Diagnostic = .{};
+    const pdf = zigferd.generate(gpa, json, &diag) catch |e| {
+        try ew.writeAll("error: ");
+        if (diag.item) |i| try ew.print("item {d}: ", .{i + 1});
+        try ew.print("{s} ({s})\n", .{ zigferd.message(e), @errorName(e) });
         try ew.flush();
-        return e;
+        std.process.exit(1);
     };
     defer gpa.free(pdf);
 

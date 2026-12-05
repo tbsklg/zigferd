@@ -36,7 +36,7 @@
   .totals .grand { font-weight:700; border-top:1px solid var(--border); margin-top:4px; padding-top:6px; font-size:15px; }
   .actions { display:flex; gap:10px; align-items:center; margin-top:4px; }
   #status { font-size:13px; }
-  #status.err { color:#c22; }
+  #status.err, .totals .err { color:#c22; }
   #status.ok { color:var(--accent-d); }
   iframe { width:100%; height:820px; border:1px solid var(--border); border-radius:8px; background:#fff; }
   .preview-empty { color:var(--muted); text-align:center; padding:60px 20px; border:1px dashed var(--border); border-radius:8px; }
@@ -141,24 +141,33 @@ async function loadWasm() {
 }
 const u8 = () => new Uint8Array(wasm.memory.buffer);
 
-// Call the wasm generator. Returns a Uint8Array (PDF) or throws with the error name.
-function generatePdf(jsonStr) {
+// Calls a zigferd C-ABI function (see include/zigferd.h) with invoice JSON.
+// Returns the output bytes, or throws an Error carrying the library's message.
+function callZigferd(fn, jsonStr) {
   const input = new TextEncoder().encode(jsonStr);
-  const ptr = wasm.alloc(input.length);
-  if (ptr === 0) throw new Error("out of memory");
-  u8().set(input, ptr);
-  const len = wasm.generate(ptr, input.length);
-  if (len === 0) {
-    const ep = wasm.errorPtr(), el = wasm.errorLen();
-    const msg = new TextDecoder().decode(u8().slice(ep, ep + el));
-    wasm.dealloc(ptr, input.length);
-    throw new Error(msg);
+  const ptr = wasm.zigferd_alloc(input.length);
+  const res = wasm.zigferd_alloc(12); // zigferd_result on wasm32: data, len, error_item
+  if (ptr === 0 || res === 0) throw new Error("Out of memory.");
+  try {
+    u8().set(input, ptr);
+    const status = fn(ptr, input.length, res);
+    const view = new DataView(wasm.memory.buffer, res, 12);
+    if (status !== 0) {
+      const item = view.getInt32(8, true);
+      const err = new Error((item >= 0 ? `Item ${item + 1}: ` : "") + cstr(wasm.zigferd_error_message(status)));
+      err.code = cstr(wasm.zigferd_error_name(status));
+      throw err;
+    }
+    const data = view.getUint32(0, true), len = view.getUint32(4, true);
+    const out = u8().slice(data, data + len); // copy out before freeing
+    wasm.zigferd_free(data, len);
+    return out;
+  } finally {
+    wasm.zigferd_free(ptr, input.length);
+    wasm.zigferd_free(res, 12);
   }
-  const op = wasm.outputPtr();
-  const pdf = u8().slice(op, op + len); // copy out before any further calls
-  wasm.dealloc(ptr, input.length);
-  return pdf;
 }
+function cstr(p) { const m = u8(); let e = p; while (m[e]) e++; return new TextDecoder().decode(m.slice(p, e)); }
 
 // ---------------- Line items ----------------
 const itemsBody = document.getElementById("items");
@@ -172,7 +181,6 @@ function addItem(d = "", q = "", u = "C62", p = "", t = "19") {
     `<td><input class="t" type="number" step="any" value="${t}"></td>` +
     `<td><button type="button" class="sm del">✕</button></td>`;
   tr.querySelector(".del").onclick = () => { tr.remove(); recalc(); };
-  tr.querySelectorAll("input").forEach(i => i.addEventListener("input", recalc));
   itemsBody.appendChild(tr);
 }
 function esc(s){ return String(s).replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
@@ -185,8 +193,8 @@ addItem("Versand", "1", "C62", "15.50", "7");
 document.getElementById("addItem").onclick = () => addItem();
 
 // ---------------- Build JSON from the form ----------------
-// Blank or unparseable cells become null so the parser rejects them instead of using 0.
-function num(v){ const n = parseFloat(v); return isFinite(n) ? n : null; }
+// Blank or unparseable cells become null so the library rejects them instead of using 0.
+function num(v){ const n = parseFloat(String(v).replace(",", ".")); return isFinite(n) ? n : null; }
 function collect() {
   const f = document.getElementById("form");
   const g = n => f.elements[n]?.value.trim() ?? "";
@@ -198,38 +206,34 @@ function collect() {
   const items = [...itemsBody.querySelectorAll("tr")].map(tr => ({
     description: tr.querySelector(".d").value,
     quantity: num(tr.querySelector(".q").value),
-    unit: tr.querySelector(".u").value.trim() || "C62",
+    unit: tr.querySelector(".u").value,
     unitPrice: num(tr.querySelector(".p").value),
     taxRate: num(tr.querySelector(".t").value),
   }));
   return {
     invoiceNumber: g("invoiceNumber"), issueDate: g("issueDate"), dueDate: g("dueDate"),
-    currency: g("currency") || "EUR", buyerReference: g("buyerReference"), note: g("note"),
+    currency: g("currency"), buyerReference: g("buyerReference"), note: g("note"),
     seller: party("seller"), buyer: party("buyer"), items,
   };
 }
 
-// ---------------- Live totals (display only) ----------------
+// ---------------- Live totals (computed by the library) ----------------
 function recalc() {
-  const inv = collect();
-  const groups = new Map();
-  const r = x => Math.sign(x) * Math.round(Math.abs(x));
-  let net = 0;
-  for (const it of inv.items) {
-    if (it.quantity === null || it.unitPrice === null || it.taxRate === null) continue;
-    const c = r(r(it.quantity * 100) * r(it.unitPrice * 100) / 100);
-    net += c;
-    const key = r(it.taxRate * 100);
-    groups.set(key, (groups.get(key) || 0) + c);
+  const el = document.getElementById("totals");
+  if (!wasm) return;
+  let t;
+  try {
+    t = JSON.parse(new TextDecoder().decode(callZigferd(wasm.zigferd_totals, JSON.stringify(collect()))));
+  } catch (e) {
+    el.innerHTML = `<div class="err">${esc(e.message)}</div>`;
+    return;
   }
-  let tax = 0;
-  for (const [bp, basis] of groups) tax += r((basis * bp) / 10000);
-  const cur = inv.currency || "EUR";
-  const m = c => (c/100).toFixed(2) + " " + cur;
-  document.getElementById("totals").innerHTML =
-    `<div><span>Net total</span><span>${m(net)}</span></div>` +
-    `<div><span>VAT total</span><span>${m(tax)}</span></div>` +
-    `<div class="grand"><span>Grand total</span><span>${m(net+tax)}</span></div>`;
+  const m = v => `${v} ${esc(t.currency)}`;
+  el.innerHTML =
+    `<div><span>Net total</span><span>${m(t.lineTotal)}</span></div>` +
+    t.vat.map(g => `<div><span>VAT ${g.rate}% on ${g.basis}</span><span>${m(g.tax)}</span></div>`).join("") +
+    `<div><span>VAT total</span><span>${m(t.taxTotal)}</span></div>` +
+    `<div class="grand"><span>Grand total</span><span>${m(t.grandTotal)}</span></div>`;
 }
 
 // ---------------- Actions ----------------
@@ -238,11 +242,9 @@ function setStatus(msg, err=false){ const s=document.getElementById("status"); s
 
 function run() {
   const inv = collect();
-  if (!inv.invoiceNumber) return setStatus("Invoice number is required.", true);
-  if (!inv.issueDate) return setStatus("Issue date is required.", true);
   let pdf;
   try {
-    pdf = generatePdf(JSON.stringify(inv));
+    pdf = callZigferd(wasm.zigferd_generate, JSON.stringify(inv));
   } catch (e) {
     return setStatus("Error: " + e.message, true);
   }
@@ -263,8 +265,9 @@ document.getElementById("download").onclick = () => {
 };
 
 // ---------------- Init ----------------
-recalc();
 await loadWasm();
+document.getElementById("form").addEventListener("input", recalc);
+recalc();
 if (wasm) setStatus("Ready.");
 </script>
 </body>

@@ -116,7 +116,21 @@ pub fn vatCategory(rate: BasisPoints) []const u8 {
     return if (rate == 0) "Z" else "S";
 }
 
-const InputParty = struct {
+/// Untrusted invoice input, shaped like the JSON format (field names match).
+/// Empty strings count as absent. Turn it into an `Invoice` with `parse`.
+pub const Draft = struct {
+    invoiceNumber: []const u8 = "",
+    issueDate: []const u8 = "",
+    dueDate: []const u8 = "",
+    currency: []const u8 = "",
+    buyerReference: []const u8 = "",
+    note: []const u8 = "",
+    seller: DraftParty = .{},
+    buyer: DraftParty = .{},
+    items: []const DraftItem = &.{},
+};
+
+pub const DraftParty = struct {
     name: []const u8 = "",
     street: []const u8 = "",
     zip: []const u8 = "",
@@ -126,7 +140,7 @@ const InputParty = struct {
     email: []const u8 = "",
 };
 
-const InputItem = struct {
+pub const DraftItem = struct {
     description: []const u8 = "",
     quantity: ?f64 = null,
     unit: []const u8 = "",
@@ -134,16 +148,10 @@ const InputItem = struct {
     taxRate: ?f64 = null,
 };
 
-const Input = struct {
-    invoiceNumber: []const u8 = "",
-    issueDate: []const u8 = "",
-    dueDate: []const u8 = "",
-    currency: []const u8 = "",
-    buyerReference: []const u8 = "",
-    note: []const u8 = "",
-    seller: InputParty = .{},
-    buyer: InputParty = .{},
-    items: []const InputItem = &.{},
+/// Where a `ParseError` came from, for errors that do not say it themselves.
+pub const Diagnostic = struct {
+    /// Index into `Draft.items` of the item that failed.
+    item: ?usize = null,
 };
 
 pub const ParseError = error{
@@ -155,7 +163,8 @@ pub const ParseError = error{
     InvalidCurrency,
     MissingSellerName,
     MissingBuyerName,
-    InvalidCountry,
+    InvalidSellerCountry,
+    InvalidBuyerCountry,
     NoItems,
     TooManyItems,
     MissingItemDescription,
@@ -176,15 +185,28 @@ const max_quantity = 1e9;
 const max_unit_price = 1e9;
 const max_line_cents = std.math.maxInt(Cents) / (max_lines * 2);
 
-pub fn parse(a: Allocator, json: []const u8) ParseError!Invoice {
-    const raw = std.json.parseFromSliceLeaky(Input, a, json, .{
+/// Decode JSON into a `Draft` without checking any field.
+pub fn decodeJson(a: Allocator, json: []const u8) ParseError!Draft {
+    return std.json.parseFromSliceLeaky(Draft, a, json, .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
     }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidJson,
     };
+}
 
+pub fn encodeJson(a: Allocator, draft: Draft) Allocator.Error![]u8 {
+    return std.json.Stringify.valueAlloc(a, draft, .{ .whitespace = .indent_2 });
+}
+
+pub fn parseJson(a: Allocator, json: []const u8, diag: ?*Diagnostic) ParseError!Invoice {
+    return parse(a, try decodeJson(a, json), diag);
+}
+
+/// The only way from untrusted input to an `Invoice`. Strings in the result
+/// may point into `draft`. On an item error, `diag.item` is set.
+pub fn parse(a: Allocator, raw: Draft, diag: ?*Diagnostic) ParseError!Invoice {
     const number = try requiredText(raw.invoiceNumber, error.MissingInvoiceNumber);
 
     const issue_text = try requiredText(raw.issueDate, error.MissingIssueDate);
@@ -198,13 +220,18 @@ pub fn parse(a: Allocator, json: []const u8) ParseError!Invoice {
     const currency_text = optionalText(raw.currency) orelse default_currency;
     const currency = (try parseCode(a, currency_text, 3, 3, false)) orelse return error.InvalidCurrency;
 
-    const seller = try parseParty(a, raw.seller, error.MissingSellerName);
-    const buyer = try parseParty(a, raw.buyer, error.MissingBuyerName);
+    const seller = try parseParty(a, raw.seller, error.MissingSellerName, error.InvalidSellerCountry);
+    const buyer = try parseParty(a, raw.buyer, error.MissingBuyerName, error.InvalidBuyerCountry);
 
     if (raw.items.len == 0) return error.NoItems;
     if (raw.items.len > max_lines) return error.TooManyItems;
     const lines = try a.alloc(Line, raw.items.len);
-    for (raw.items, lines) |item, *out| out.* = try parseLine(a, item);
+    for (raw.items, lines, 0..) |item, *out, i| {
+        out.* = parseLine(a, item) catch |e| {
+            if (diag) |d| d.item = i;
+            return e;
+        };
+    }
 
     return .{
         .number = number,
@@ -220,9 +247,37 @@ pub fn parse(a: Allocator, json: []const u8) ParseError!Invoice {
     };
 }
 
-fn parseParty(a: Allocator, raw: InputParty, missing_name: ParseError) ParseError!Party {
+/// A sentence for the user; prefix it with the item number from `Diagnostic`.
+pub fn message(e: ParseError) [:0]const u8 {
+    return switch (e) {
+        error.OutOfMemory => "Out of memory.",
+        error.InvalidJson => "The input is not valid invoice JSON.",
+        error.MissingInvoiceNumber => "Invoice number is required.",
+        error.MissingIssueDate => "Issue date is required.",
+        error.InvalidIssueDate => "Issue date must be an existing date as YYYY-MM-DD.",
+        error.InvalidDueDate => "Due date must be an existing date as YYYY-MM-DD.",
+        error.InvalidCurrency => "Currency must be a 3-letter ISO 4217 code, e.g. EUR.",
+        error.MissingSellerName => "Seller name is required.",
+        error.MissingBuyerName => "Buyer name is required.",
+        error.InvalidSellerCountry => "Seller country must be a 2-letter ISO 3166 code, e.g. DE.",
+        error.InvalidBuyerCountry => "Buyer country must be a 2-letter ISO 3166 code, e.g. DE.",
+        error.NoItems => "At least one line item is required.",
+        error.TooManyItems => "At most 1000 line items are allowed.",
+        error.MissingItemDescription => "Description is required.",
+        error.InvalidUnit => "Unit must be a UN/ECE Rec 20 code, e.g. C62 or HUR.",
+        error.MissingQuantity => "Quantity is required.",
+        error.MissingUnitPrice => "Unit price is required.",
+        error.MissingTaxRate => "VAT rate is required, also when it is 0.",
+        error.InvalidQuantity => "Quantity must be between -1e9 and 1e9.",
+        error.InvalidUnitPrice => "Unit price must be between 0 and 1e9.",
+        error.InvalidTaxRate => "VAT rate must be between 0 and 100.",
+        error.AmountTooLarge => "Line amount is too large.",
+    };
+}
+
+fn parseParty(a: Allocator, raw: DraftParty, missing_name: ParseError, invalid_country: ParseError) ParseError!Party {
     const country: ?CountryCode = if (optionalText(raw.country)) |s|
-        .{ .text = (try parseCode(a, s, 2, 2, false)) orelse return error.InvalidCountry }
+        .{ .text = (try parseCode(a, s, 2, 2, false)) orelse return invalid_country }
     else
         null;
     return .{
@@ -236,7 +291,7 @@ fn parseParty(a: Allocator, raw: InputParty, missing_name: ParseError) ParseErro
     };
 }
 
-fn parseLine(a: Allocator, raw: InputItem) ParseError!Line {
+fn parseLine(a: Allocator, raw: DraftItem) ParseError!Line {
     const description = try requiredText(raw.description, error.MissingItemDescription);
     const unit_text = optionalText(raw.unit) orelse default_unit;
     const unit = (try parseCode(a, unit_text, 2, 3, true)) orelse return error.InvalidUnit;
@@ -361,7 +416,7 @@ pub const example_json =
 fn expectParseError(expected: ParseError, json: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    try std.testing.expectError(expected, parse(arena.allocator(), json));
+    try std.testing.expectError(expected, parseJson(arena.allocator(), json, null));
 }
 
 fn withItem(comptime item: []const u8) []const u8 {
@@ -375,7 +430,7 @@ fn withItem(comptime item: []const u8) []const u8 {
 test "parse example invoice" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const inv = try parse(arena.allocator(), example_json);
+    const inv = try parseJson(arena.allocator(), example_json, null);
 
     try std.testing.expectEqualStrings("RE-2024-001", inv.number);
     try std.testing.expectEqual(Date{ .year = 2024, .month = 6, .day = 1 }, inv.issue_date);
@@ -396,11 +451,11 @@ test "parse example invoice" {
 test "empty optional fields become null and codes are uppercased" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
-    const inv = try parse(arena.allocator(),
+    const inv = try parseJson(arena.allocator(),
         \\{ "invoiceNumber": " 7 ", "issueDate": "2024-02-29", "dueDate": "", "currency": "usd", "note": "  ",
         \\  "seller": {"name":"S", "country": "de"}, "buyer": {"name":"B"},
         \\  "items": [{"description":"x","quantity":1,"unit":"hur","unitPrice":1,"taxRate":0}] }
-    );
+    , null);
     try std.testing.expectEqualStrings("7", inv.number);
     try std.testing.expect(inv.due_date == null);
     try std.testing.expect(inv.note == null);
@@ -463,8 +518,11 @@ test "parse rejects malformed dates and codes" {
     try expectParseError(error.InvalidCurrency,
         \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "currency": "EURO", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
     );
-    try expectParseError(error.InvalidCountry,
+    try expectParseError(error.InvalidSellerCountry,
         \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"a", "country":"Germany"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.InvalidBuyerCountry,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"a"}, "buyer": {"name":"b", "country":"D"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
     );
     try expectParseError(error.InvalidUnit, withItem(
         \\{"description":"x","quantity":1,"unit":"piece","unitPrice":1,"taxRate":0}
@@ -519,4 +577,27 @@ test "divRound rounds half away from zero" {
     try std.testing.expectEqual(@as(i128, 2), divRoundHalfAwayFromZero(150, 100));
     try std.testing.expectEqual(@as(i128, -2), divRoundHalfAwayFromZero(-150, 100));
     try std.testing.expectEqual(@as(i128, 1), divRoundHalfAwayFromZero(149, 100));
+}
+
+test "diagnostic names the failing item" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var diag: Diagnostic = .{};
+    try std.testing.expectError(error.InvalidUnitPrice, parseJson(arena.allocator(),
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"}, "items": [
+        \\  {"description":"ok","quantity":1,"unitPrice":1,"taxRate":0},
+        \\  {"description":"bad","quantity":1,"unitPrice":-1,"taxRate":0}
+        \\] }
+    , &diag));
+    try std.testing.expectEqual(@as(?usize, 1), diag.item);
+}
+
+test "draft round-trips through JSON" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const draft = try decodeJson(a, example_json);
+    const again = try decodeJson(a, try encodeJson(a, draft));
+    const inv = try parse(a, again, null);
+    try std.testing.expectEqual(@as(Cents, 180159), inv.totals.grand_total);
 }

@@ -206,7 +206,7 @@ test "xml builds and contains key fields" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inv = try model.parse(a, model.example_json);
+    const inv = try model.parseJson(a, model.example_json, null);
     const out = try build(a, inv);
     try std.testing.expect(std.mem.indexOf(u8, out, "urn:factur-x.eu:1p0:basic") != null);
     try std.testing.expect(std.mem.indexOf(u8, out, "<ram:ID>RE-2024-001</ram:ID>") != null);
@@ -221,11 +221,11 @@ test "xml escapes special characters in text" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inv = try model.parse(a,
+    const inv = try model.parseJson(a,
         \\{ "invoiceNumber": "A&B<1>", "issueDate": "2024-06-01",
         \\  "seller": {"name":"S"}, "buyer": {"name":"B"},
         \\  "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
-    );
+    , null);
     const out = try build(a, inv);
     try std.testing.expect(std.mem.indexOf(u8, out, "A&amp;B&lt;1>") != null);
 }

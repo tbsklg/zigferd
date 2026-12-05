@@ -1,7 +1,8 @@
 # zigferd
 
-ZUGFeRD / Factur-X (BASIC) e-invoice generator in Zig, compiled to WebAssembly
-for the browser. See README.md for architecture and input format.
+ZUGFeRD / Factur-X (BASIC) e-invoice library in Zig with a CLI, a TUI and a
+website (WebAssembly) as front ends. See README.md for architecture, input
+format and the public API.
 
 ## Commands
 
@@ -9,11 +10,24 @@ Run inside `devenv shell` (provides Zig 0.17.1 and python3).
 
 ```sh
 zig build test --summary all   # unit tests
-zig build                      # native CLI + web/zigferd.wasm
+zig build                      # CLI, TUI, C library, web/zigferd.wasm
+zig build tui                  # run the TUI
 python3 -m http.server 8000 --directory web
 ```
 
 ## Rules
+
+### One library, thin front ends
+
+- All invoice logic lives in the library (`src/`). `apps/cli`, `apps/tui`,
+  `web/index.html` and third-party programs only collect input into a
+  `Draft` (or JSON), call the library and show its results. They do not
+  re-implement checks, defaults, rounding or totals; if a front end needs
+  something, add it to the library (and to the C ABI if the web needs it).
+- `src/root.zig` is the public Zig API; keep internals out of it. The C ABI
+  (`src/c_api.zig`, `include/zigferd.h`) is the only export layer, shared by
+  native C users and `zigferd.wasm`. Keep the header in sync, and append new
+  status codes: never renumber them.
 
 ### Parse, don't validate
 
@@ -21,8 +35,9 @@ Untrusted input is converted exactly once, at the boundary, into types that
 cannot represent invalid data. Code past the boundary never re-checks or
 re-converts.
 
-- `model.parse` is the only path from JSON to `model.Invoice`. The raw JSON
-  structs (`Input*`) stay private to `model.zig`.
+- `model.parse` is the only path from untrusted input (`Draft`, or JSON via
+  `parseJson`) to `model.Invoice`. `Draft` is plain text and numbers, exactly
+  as the user entered them; it carries no checked data.
 - A check must produce a more precise type, not just a `bool` or `error`:
   dates are `Date`, money is integer `Cents`, codes are `CurrencyCode` /
   `CountryCode` / `UnitCode`, optional fields are `?T` (never `""` as "absent").

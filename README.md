@@ -11,32 +11,49 @@ output is one PDF that is both human-readable and machine-readable.
 ## How it works
 
 ```
-JSON invoice ──► model (parse + VAT/totals) ──► factur-x.xml (CII, BASIC)
-                                              └─► PDF page (human-readable)
-                                                   └─ embeds the XML as an
-                                                      associated file + XMP
+             ┌──────────────── zigferd library (src/) ────────────────┐
+JSON / form  │ Draft ──parse──► Invoice ──► factur-x.xml (CII, BASIC)  │
+ ──────────► │ (untrusted)      (checked,    └─► PDF page + embedded   │
+             │                   totals)          XML and XMP          │
+             └────────┬─────────────────────┬─────────────────────────┘
+                      │ Zig module          │ C ABI (src/c_api.zig)
+              apps/cli, apps/tui     libzigferd.a/.so, zigferd.wasm → web/
 ```
 
-- `src/model.zig` — invoice data model, JSON parsing, VAT grouping and totals
-  (all amounts in integer cents to avoid float rounding surprises).
-- `src/xml.zig` — Cross Industry Invoice (CII) XML at the Factur-X BASIC
+All invoice logic (checks, VAT grouping, totals, XML, PDF) lives in the
+library. The CLI, the TUI, the website and any third-party program are thin
+front ends over it.
+
+- `src/root.zig`: the public Zig API (`Draft`, `parse`, `Invoice`,
+  `renderPdf`, `renderXml`, `generate`, `message`, …).
+- `src/model.zig`: invoice data model, `Draft` → `Invoice` parsing, VAT
+  grouping and totals (all amounts in integer cents to avoid float rounding
+  surprises).
+- `src/xml.zig`: Cross Industry Invoice (CII) XML at the Factur-X BASIC
   profile, built with the [`zig-xml`](https://github.com/ianprime0509/zig-xml)
   streaming writer (auto-escaping, open-element tracking).
-- `src/pdf_builder.zig` — a small PDF object model (typed dict/array/name/
+- `src/pdf_builder.zig`: a small PDF object model (typed dict/array/name/
   stream/ref values) with automatic object numbering, stream `/Length`, xref
   table and trailer. No hand-tracked byte offsets.
-- `src/pdf.zig` — assembles the ZUGFeRD PDF via the builder: renders the
+- `src/pdf.zig`: assembles the ZUGFeRD PDF via the builder: renders the
   invoice page and embeds the XML (`/AFRelationship /Alternative`) plus XMP
   metadata with the Factur-X extension schema and a PDF/A-3 identifier.
-- `src/wasm.zig` — WebAssembly exports for the website.
-- `src/main.zig` — native CLI for local testing.
-- `web/index.html` — the website (form, live totals, in-browser preview,
+- `src/c_api.zig` + `include/zigferd.h`: the C ABI. Built as a native
+  static/shared library and as the WebAssembly module for the website.
+- `apps/cli/`: batch CLI, JSON in, PDF out.
+- `apps/tui/`: full-screen terminal form for entering an invoice, built on
+  [libvaxis](https://github.com/rockorager/libvaxis) (`vxfw` widgets).
+- `web/index.html`: the website (form, live totals, in-browser preview,
   download).
+- `examples/c/`: a C program using the library; built and run by
+  `zig build test`.
 
 ## Dependencies
 
 - [`zig-xml`](https://github.com/ianprime0509/zig-xml) (0BSD) — pure-Zig XML
-  reader/writer, pinned in `build.zig.zon`. `zig build` fetches it
+  reader/writer, pinned in `build.zig.zon`.
+- [`libvaxis`](https://github.com/rockorager/libvaxis) (MIT) — terminal UI
+  library, used only by the TUI (`apps/tui`), not by the library. `zig build` fetches it
   automatically. The PDF side has no external dependency (no mature Zig PDF
   library supports PDF/A-3 embedded files for `wasm32-freestanding`), so the
   object-model builder in `src/pdf_builder.zig` is used instead.
@@ -44,9 +61,11 @@ JSON invoice ──► model (parse + VAT/totals) ──► factur-x.xml (CII, B
 ## Build
 
 ```sh
-zig build            # builds the native CLI and web/zigferd.wasm
-zig build wasm       # builds only web/zigferd.wasm
-zig build test       # runs the unit tests
+zig build            # CLI, TUI, C library + header, web/zigferd.wasm
+zig build wasm       # only web/zigferd.wasm
+zig build lib        # only zig-out/lib/libzigferd.a + zig-out/include/zigferd.h
+zig build lib -Dlinkage=dynamic   # shared library instead
+zig build test       # unit tests, plus the C example against the library
 ```
 
 ## Run in the browser
@@ -60,12 +79,87 @@ python3 -m http.server 8000
 # open http://localhost:8000
 ```
 
+## Run the TUI
+
+```sh
+zig build tui                    # empty invoice
+zig build tui -- draft.json      # edit an existing draft
+./zig-out/bin/zigferd-tui draft.json
+```
+
+Tab / Shift-Tab / Enter and ↑ ↓ PgUp PgDn move between fields; editing keys
+are libvaxis' `TextField` ones (← → Home End, Ctrl-A/E/K/U/W, Alt-B/F).
+Totals and the first error update as you type, and the field the error
+refers to is shown in red. Ctrl-N adds a line item, Ctrl-D deletes the
+focused one, Ctrl-S saves the PDF, Ctrl-O saves the draft as JSON (usable
+with the CLI or the TUI), Ctrl-Q quits. Number fields accept a decimal comma.
+
 ## Run the CLI
 
 ```sh
 zig build
 ./zig-out/bin/zigferd invoice.json invoice.pdf
 ```
+
+## Use the library
+
+### From Zig
+
+```sh
+zig fetch --save git+https://github.com/<owner>/zigferd
+```
+
+```zig
+// build.zig
+const zigferd = b.dependency("zigferd", .{ .target = target, .optimize = optimize });
+exe.root_module.addImport("zigferd", zigferd.module("zigferd"));
+```
+
+```zig
+const zigferd = @import("zigferd");
+
+var arena = std.heap.ArenaAllocator.init(gpa);
+defer arena.deinit();
+const draft: zigferd.Draft = .{
+    .invoiceNumber = "RE-1",
+    .issueDate = "2024-06-01",
+    .seller = .{ .name = "Muster GmbH" },
+    .buyer = .{ .name = "Kunde AG" },
+    .items = &.{.{ .description = "Beratung", .quantity = 10, .unit = "HUR", .unitPrice = 100, .taxRate = 19 }},
+};
+var diag: zigferd.Diagnostic = .{};
+const invoice = zigferd.parse(arena.allocator(), draft, &diag) catch |e| {
+    // zigferd.message(e) is a sentence for the user; diag.item names the line item.
+    return e;
+};
+const pdf = try zigferd.renderPdf(gpa, invoice); // or renderXml
+defer gpa.free(pdf);
+```
+
+`zigferd.decodeJson` / `encodeJson` convert between a `Draft` and the JSON
+format below; `zigferd.generate(gpa, json, &diag)` goes from JSON to PDF in
+one call. The library does no I/O and builds for any target, including
+`wasm32-freestanding`.
+
+### From C and other languages
+
+Link `libzigferd` and include `zigferd.h`:
+
+```c
+zigferd_result out;
+int status = zigferd_generate((const uint8_t *)json, strlen(json), &out);
+if (status != 0) {
+    fprintf(stderr, "%s\n", zigferd_error_message(status)); /* out.error_item: failing item or -1 */
+} else {
+    fwrite(out.data, 1, out.len, file);
+    zigferd_free(out.data, out.len);
+}
+```
+
+`zigferd_totals` returns the VAT groups and totals as JSON. Status codes are
+stable; `zigferd_error_name` gives the error name (e.g. `InvalidUnitPrice`).
+The same functions are exported by `web/zigferd.wasm`; see `callZigferd` in
+`web/index.html` for how to call them from JavaScript.
 
 ## Input format
 
@@ -88,7 +182,8 @@ zig build
 
 `invoiceNumber`, `issueDate`, `seller.name`, `buyer.name` and at least one line
 item are required; every item needs `description`, `quantity`, `unitPrice` and
-`taxRate` (there is no default rate). Empty strings count as absent.
+`taxRate` (there is no default rate). Empty strings count as absent. This is
+also the shape of `zigferd.Draft`.
 
 - Dates are `YYYY-MM-DD` and must exist.
 - `currency` is a 3-letter ISO 4217 code (default `EUR`), `country` a 2-letter
@@ -99,7 +194,8 @@ item are required; every item needs `description`, `quantity`, `unitPrice` and
   quantities are rounded to two decimals.
 
 Invalid input is rejected with a specific error such as `InvalidIssueDate` or
-`InvalidUnitPrice`.
+`InvalidUnitPrice`, a user-facing message for it (`zigferd.message`), and for
+line item errors the index of the item (`Diagnostic.item`).
 
 ## Scope / limitations
 
