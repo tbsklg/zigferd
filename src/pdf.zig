@@ -17,18 +17,18 @@ const page_h = 842; // A4 height
 const margin = 50;
 
 /// Build a complete ZUGFeRD/Factur-X PDF for `inv`. Bytes are allocated in `a`.
-pub fn build(a: Allocator, inv: model.Invoice, totals: model.Totals, invoice_xml: []const u8) Allocator.Error![]u8 {
-    const content = try buildContent(a, inv, totals);
+pub fn build(a: Allocator, inv: model.Invoice, invoice_xml: []const u8) Allocator.Error![]u8 {
+    const content = try buildContent(a, inv);
     const xmp = try buildXmp(a, inv);
 
     var aw = Writer.Allocating.init(a);
     const w = &aw.writer;
-    assemble(a, w, inv, content, xmp, invoice_xml) catch return error.OutOfMemory;
+    assemble(w, inv, content, xmp, invoice_xml) catch return error.OutOfMemory;
     return aw.toOwnedSlice() catch return error.OutOfMemory;
 }
 
 /// Writes the full PDF file structure with a cross-reference table.
-fn assemble(a: Allocator, w: *Writer, inv: model.Invoice, content: []const u8, xmp: []const u8, invoice_xml: []const u8) !void {
+fn assemble(w: *Writer, inv: model.Invoice, content: []const u8, xmp: []const u8, invoice_xml: []const u8) !void {
     const n_objs = 10;
     var off: [n_objs + 1]usize = undefined;
 
@@ -73,7 +73,8 @@ fn assemble(a: Allocator, w: *Writer, inv: model.Invoice, content: []const u8, x
     try w.writeAll("\nendstream\nendobj\n");
 
     // 10: Embedded file stream (the CII XML)
-    const moddate = try model.dateYYYYMMDD(a, inv.issueDate);
+    var moddate_buf: [8]u8 = undefined;
+    const moddate = inv.issue_date.compact(&moddate_buf);
     off[10] = w.end;
     try w.print("10 0 obj\n<< /Type /EmbeddedFile /Subtype /text#2Fxml /Length {d} /Params << /ModDate (D:{s}000000) /Size {d} >> >>\nstream\n", .{ invoice_xml.len, moddate, invoice_xml.len });
     try w.writeAll(invoice_xml);
@@ -89,34 +90,35 @@ fn assemble(a: Allocator, w: *Writer, inv: model.Invoice, content: []const u8, x
     }
 
     // Trailer. A stable /ID derived from the invoice number keeps PDF/A happy.
-    const id = std.hash.Wyhash.hash(0x2b1e, inv.invoiceNumber);
+    const id = std.hash.Wyhash.hash(0x2b1e, inv.number);
     try w.print("trailer\n<< /Size {d} /Root 1 0 R /ID [<{x:0>16}><{x:0>16}>] >>\nstartxref\n{d}\n%%EOF\n", .{ n_objs + 1, id, id, xref_off });
 }
 
 /// Build the page content stream (text + a couple of rules).
-fn buildContent(a: Allocator, inv: model.Invoice, totals: model.Totals) Allocator.Error![]u8 {
+fn buildContent(a: Allocator, inv: model.Invoice) Allocator.Error![]u8 {
     var aw = Writer.Allocating.init(a);
     const w = &aw.writer;
-    contentInner(a, w, inv, totals) catch return error.OutOfMemory;
+    contentInner(a, w, inv) catch return error.OutOfMemory;
     return aw.toOwnedSlice() catch return error.OutOfMemory;
 }
 
-fn contentInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Totals) !void {
+fn contentInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
     var y: i32 = page_h - margin;
+    var date_buf: [10]u8 = undefined;
 
     try line(w, .bold, 20, margin, y, "RECHNUNG / INVOICE");
     y -= 28;
 
-    try lineFmt(a, w, .regular, 10, margin, y, "Invoice no:  {s}", .{inv.invoiceNumber});
+    try lineFmt(a, w, .regular, 10, margin, y, "Invoice no:  {s}", .{inv.number});
     y -= 14;
-    try lineFmt(a, w, .regular, 10, margin, y, "Issue date:  {s}", .{inv.issueDate});
+    try lineFmt(a, w, .regular, 10, margin, y, "Issue date:  {s}", .{inv.issue_date.iso(&date_buf)});
     y -= 14;
-    if (inv.dueDate.len > 0) {
-        try lineFmt(a, w, .regular, 10, margin, y, "Due date:    {s}", .{inv.dueDate});
+    if (inv.due_date) |due_date| {
+        try lineFmt(a, w, .regular, 10, margin, y, "Due date:    {s}", .{due_date.iso(&date_buf)});
         y -= 14;
     }
-    if (inv.buyerReference.len > 0) {
-        try lineFmt(a, w, .regular, 10, margin, y, "Buyer ref:   {s}", .{inv.buyerReference});
+    if (inv.buyer_reference) |ref| {
+        try lineFmt(a, w, .regular, 10, margin, y, "Buyer ref:   {s}", .{ref});
         y -= 14;
     }
 
@@ -143,14 +145,14 @@ fn contentInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Tota
     try rule(w, margin, y, page_w - margin);
     y -= 14;
 
-    for (inv.items, 0..) |item, i| {
-        const net = try model.money(a, totals.line_net_cents[i]);
-        const price = try model.decimal2(a, item.unitPrice);
-        const qty = try model.decimal2(a, item.quantity);
-        const vat = try model.decimal2(a, item.taxRate);
-        try line(w, .regular, 9, col_desc, y, item.description);
+    for (inv.lines) |ln| {
+        const net = try model.fixed2(a, ln.net);
+        const price = try model.fixed2(a, ln.unit_price);
+        const qty = try model.fixed2(a, ln.quantity);
+        const vat = try model.fixed2(a, ln.rate);
+        try line(w, .regular, 9, col_desc, y, ln.description);
         try line(w, .regular, 9, col_qty, y, qty);
-        try line(w, .regular, 9, col_unit, y, item.unit);
+        try line(w, .regular, 9, col_unit, y, ln.unit.text);
         try line(w, .regular, 9, col_price, y, price);
         try line(w, .regular, 9, col_vat, y, vat);
         try line(w, .regular, 9, col_net, y, net);
@@ -163,18 +165,18 @@ fn contentInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Tota
     y -= 16;
 
     // Totals (right side)
-    const cur = inv.currency;
-    try totalLine(a, w, y, "Net total", totals.line_total_cents, cur, false);
+    const cur = inv.currency.text;
+    try totalLine(a, w, y, "Net total", inv.totals.line_total, cur, false);
     y -= 14;
-    try totalLine(a, w, y, "VAT total", totals.tax_total_cents, cur, false);
+    try totalLine(a, w, y, "VAT total", inv.totals.tax_total, cur, false);
     y -= 14;
-    try totalLine(a, w, y, "Grand total", totals.grand_total_cents, cur, true);
+    try totalLine(a, w, y, "Grand total", inv.totals.grand_total, cur, true);
     y -= 28;
 
-    if (inv.note.len > 0) {
+    if (inv.note) |note| {
         try line(w, .bold, 9, margin, y, "Note:");
         y -= 13;
-        try line(w, .regular, 9, margin, y, inv.note);
+        try line(w, .regular, 9, margin, y, note);
         y -= 20;
     }
 
@@ -215,7 +217,7 @@ fn lineFmt(a: Allocator, w: *Writer, f: Font, size: i32, x: i32, y: i32, comptim
 /// A right-column label + amount line for the totals section.
 fn totalLine(a: Allocator, w: *Writer, y: i32, label: []const u8, cents: i64, cur: []const u8, bold: bool) !void {
     const f: Font = if (bold) .bold else .regular;
-    const amount = try model.money(a, cents);
+    const amount = try model.fixed2(a, cents);
     try line(w, f, 10, col_price - 10, y, label);
     const s = try std.fmt.allocPrint(a, "{s} {s}", .{ amount, cur });
     try line(w, f, 10, col_net - 30, y, s);
@@ -227,26 +229,26 @@ fn partyBlock(a: Allocator, w: *Writer, x: i32, top: i32, title: []const u8, p: 
     y -= 14;
     try line(w, .regular, 9, x, y, p.name);
     y -= 12;
-    if (p.street.len > 0) {
-        try line(w, .regular, 9, x, y, p.street);
+    if (p.street) |street| {
+        try line(w, .regular, 9, x, y, street);
         y -= 12;
     }
-    if (p.zip.len > 0 or p.city.len > 0) {
-        const s = try std.fmt.allocPrint(a, "{s} {s}", .{ p.zip, p.city });
+    if (p.zip != null or p.city != null) {
+        const s = try std.fmt.allocPrint(a, "{s} {s}", .{ p.zip orelse "", p.city orelse "" });
+        try line(w, .regular, 9, x, y, std.mem.trim(u8, s, " "));
+        y -= 12;
+    }
+    if (p.country) |country| {
+        try line(w, .regular, 9, x, y, country.text);
+        y -= 12;
+    }
+    if (p.vat_id) |vat_id| {
+        const s = try std.fmt.allocPrint(a, "VAT: {s}", .{vat_id});
         try line(w, .regular, 9, x, y, s);
         y -= 12;
     }
-    if (p.country.len > 0) {
-        try line(w, .regular, 9, x, y, p.country);
-        y -= 12;
-    }
-    if (p.vatId.len > 0) {
-        const s = try std.fmt.allocPrint(a, "VAT: {s}", .{p.vatId});
-        try line(w, .regular, 9, x, y, s);
-        y -= 12;
-    }
-    if (p.email.len > 0) {
-        try line(w, .regular, 9, x, y, p.email);
+    if (p.email) |email| {
+        try line(w, .regular, 9, x, y, email);
         y -= 12;
     }
 }
@@ -258,11 +260,11 @@ fn partyHeight(inv: model.Invoice) i32 {
 
 fn blockLines(p: model.Party) i32 {
     var n: i32 = 1; // name
-    if (p.street.len > 0) n += 1;
-    if (p.zip.len > 0 or p.city.len > 0) n += 1;
-    if (p.country.len > 0) n += 1;
-    if (p.vatId.len > 0) n += 1;
-    if (p.email.len > 0) n += 1;
+    if (p.street != null) n += 1;
+    if (p.zip != null or p.city != null) n += 1;
+    if (p.country != null) n += 1;
+    if (p.vat_id != null) n += 1;
+    if (p.email != null) n += 1;
     return n;
 }
 
@@ -316,7 +318,7 @@ fn xmpInner(w: *Writer, inv: model.Invoice) !void {
         \\   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">
     );
     // invoice number is attacker-free-ish but still escape minimally
-    for (inv.invoiceNumber) |c| switch (c) {
+    for (inv.number) |c| switch (c) {
         '&' => try w.writeAll("&amp;"),
         '<' => try w.writeAll("&lt;"),
         '>' => try w.writeAll("&gt;"),
@@ -370,16 +372,9 @@ test "pdf builds with header, xref and embedded file" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inv: model.Invoice = .{
-        .invoiceNumber = "RE-1",
-        .issueDate = "2024-06-01",
-        .seller = .{ .name = "Muster GmbH", .country = "DE" },
-        .buyer = .{ .name = "Kunde AG" },
-        .items = &.{.{ .description = "Beratung", .quantity = 10, .unit = "HUR", .unitPrice = 100, .taxRate = 19 }},
-    };
-    const totals = try model.computeTotals(a, inv);
-    const x = try xml.build(a, inv, totals);
-    const pdf = try build(a, inv, totals, x);
+    const inv = try model.parse(a, model.example_json);
+    const x = try xml.build(a, inv);
+    const pdf = try build(a, inv, x);
     try std.testing.expect(std.mem.startsWith(u8, pdf, "%PDF-1.7"));
     try std.testing.expect(std.mem.endsWith(u8, pdf, "%%EOF\n"));
     try std.testing.expect(std.mem.indexOf(u8, pdf, "factur-x.xml") != null);

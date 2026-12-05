@@ -74,8 +74,18 @@ zig build
 ```
 
 `invoiceNumber`, `issueDate`, `seller.name`, `buyer.name` and at least one line
-item are required. `unit` is a UN/ECE Rec 20 code (`C62` = piece, `HUR` = hour,
-`DAY` = day, `KGM` = kg, `MTR` = metre).
+item with a `description` are required. Empty strings count as absent.
+
+- Dates are `YYYY-MM-DD` and must exist.
+- `currency` is a 3-letter ISO 4217 code (default `EUR`), `country` a 2-letter
+  ISO 3166 code.
+- `unit` is a UN/ECE Rec 20 code (default `C62` = piece; `HUR` = hour,
+  `DAY` = day, `KGM` = kg, `MTR` = metre).
+- `unitPrice` is 0..1e9, `taxRate` 0..100, `|quantity|` ≤ 1e9; amounts and
+  quantities are rounded to two decimals.
+
+Invalid input is rejected with a specific error such as `InvalidIssueDate` or
+`InvalidUnitPrice`.
 
 ## Scope / limitations
 

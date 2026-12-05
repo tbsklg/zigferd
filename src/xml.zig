@@ -24,19 +24,19 @@ fn esc(w: *Writer, s: []const u8) Writer.Error!void {
     }
 }
 
-/// Build the CII XML for `inv` using the pre-computed `totals`.
-/// Returned bytes are allocated in `a`.
-pub fn build(a: Allocator, inv: model.Invoice, totals: model.Totals) Allocator.Error![]u8 {
+/// Build the CII XML for `inv`. Returned bytes are allocated in `a`.
+pub fn build(a: Allocator, inv: model.Invoice) Allocator.Error![]u8 {
     var aw = Writer.Allocating.init(a);
     const w = &aw.writer;
     // Allocating writer only fails on OOM; map that to Allocator.Error.
-    buildInner(a, w, inv, totals) catch return error.OutOfMemory;
+    buildInner(a, w, inv) catch return error.OutOfMemory;
     return aw.toOwnedSlice() catch return error.OutOfMemory;
 }
 
-fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Totals) !void {
-    const cur = inv.currency;
-    const issue = try model.dateYYYYMMDD(a, inv.issueDate);
+fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
+    const cur = inv.currency.text;
+    var issue_buf: [8]u8 = undefined;
+    const issue = inv.issue_date.compact(&issue_buf);
 
     try w.writeAll(
         \\<?xml version="1.0" encoding="UTF-8"?>
@@ -60,12 +60,12 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Totals
 
     // --- Document header ---
     try w.writeAll("  <rsm:ExchangedDocument>\n    <ram:ID>");
-    try esc(w, inv.invoiceNumber);
+    try esc(w, inv.number);
     try w.writeAll("</ram:ID>\n    <ram:TypeCode>380</ram:TypeCode>\n");
     try w.print("    <ram:IssueDateTime>\n      <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n    </ram:IssueDateTime>\n", .{issue});
-    if (inv.note.len > 0) {
+    if (inv.note) |note| {
         try w.writeAll("    <ram:IncludedNote>\n      <ram:Content>");
-        try esc(w, inv.note);
+        try esc(w, note);
         try w.writeAll("</ram:Content>\n    </ram:IncludedNote>\n");
     }
     try w.writeAll("  </rsm:ExchangedDocument>\n");
@@ -73,31 +73,30 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Totals
     try w.writeAll("  <rsm:SupplyChainTradeTransaction>\n");
 
     // --- Line items ---
-    for (inv.items, 0..) |item, i| {
-        const line_net = try model.money(a, totals.line_net_cents[i]);
-        const unit_price = try model.decimal2(a, item.unitPrice);
-        const qty = try model.decimal2(a, item.quantity);
-        const rate = try model.decimal2(a, item.taxRate);
-        const cat = if (model.toCents(item.taxRate) == 0) "Z" else "S";
+    for (inv.lines, 1..) |ln, line_id| {
+        const line_net = try model.fixed2(a, ln.net);
+        const unit_price = try model.fixed2(a, ln.unit_price);
+        const qty = try model.fixed2(a, ln.quantity);
+        const rate = try model.fixed2(a, ln.rate);
 
         try w.print("    <ram:IncludedSupplyChainTradeLineItem>\n", .{});
-        try w.print("      <ram:AssociatedDocumentLineDocument>\n        <ram:LineID>{d}</ram:LineID>\n      </ram:AssociatedDocumentLineDocument>\n", .{i + 1});
+        try w.print("      <ram:AssociatedDocumentLineDocument>\n        <ram:LineID>{d}</ram:LineID>\n      </ram:AssociatedDocumentLineDocument>\n", .{line_id});
         try w.writeAll("      <ram:SpecifiedTradeProduct>\n        <ram:Name>");
-        try esc(w, item.description);
+        try esc(w, ln.description);
         try w.writeAll("</ram:Name>\n      </ram:SpecifiedTradeProduct>\n");
         try w.print("      <ram:SpecifiedLineTradeAgreement>\n        <ram:NetPriceProductTradePrice>\n          <ram:ChargeAmount>{s}</ram:ChargeAmount>\n        </ram:NetPriceProductTradePrice>\n      </ram:SpecifiedLineTradeAgreement>\n", .{unit_price});
-        try w.print("      <ram:SpecifiedLineTradeDelivery>\n        <ram:BilledQuantity unitCode=\"{s}\">{s}</ram:BilledQuantity>\n      </ram:SpecifiedLineTradeDelivery>\n", .{ item.unit, qty });
+        try w.print("      <ram:SpecifiedLineTradeDelivery>\n        <ram:BilledQuantity unitCode=\"{s}\">{s}</ram:BilledQuantity>\n      </ram:SpecifiedLineTradeDelivery>\n", .{ ln.unit.text, qty });
         try w.writeAll("      <ram:SpecifiedLineTradeSettlement>\n");
-        try w.print("        <ram:ApplicableTradeTax>\n          <ram:TypeCode>VAT</ram:TypeCode>\n          <ram:CategoryCode>{s}</ram:CategoryCode>\n          <ram:RateApplicablePercent>{s}</ram:RateApplicablePercent>\n        </ram:ApplicableTradeTax>\n", .{ cat, rate });
+        try w.print("        <ram:ApplicableTradeTax>\n          <ram:TypeCode>VAT</ram:TypeCode>\n          <ram:CategoryCode>{s}</ram:CategoryCode>\n          <ram:RateApplicablePercent>{s}</ram:RateApplicablePercent>\n        </ram:ApplicableTradeTax>\n", .{ model.vatCategory(ln.rate), rate });
         try w.print("        <ram:SpecifiedTradeSettlementLineMonetarySummation>\n          <ram:LineTotalAmount>{s}</ram:LineTotalAmount>\n        </ram:SpecifiedTradeSettlementLineMonetarySummation>\n", .{line_net});
         try w.writeAll("      </ram:SpecifiedLineTradeSettlement>\n    </ram:IncludedSupplyChainTradeLineItem>\n");
     }
 
     // --- Header trade agreement (parties) ---
     try w.writeAll("    <ram:ApplicableHeaderTradeAgreement>\n");
-    if (inv.buyerReference.len > 0) {
+    if (inv.buyer_reference) |ref| {
         try w.writeAll("      <ram:BuyerReference>");
-        try esc(w, inv.buyerReference);
+        try esc(w, ref);
         try w.writeAll("</ram:BuyerReference>\n");
     }
     try writeParty(w, "SellerTradeParty", inv.seller);
@@ -109,34 +108,30 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Totals
 
     // --- Settlement: currency, VAT breakdown, payment terms, totals ---
     try w.writeAll("    <ram:ApplicableHeaderTradeSettlement>\n");
-    try w.writeAll("      <ram:InvoiceCurrencyCode>");
-    try esc(w, cur);
-    try w.writeAll("</ram:InvoiceCurrencyCode>\n");
+    try w.print("      <ram:InvoiceCurrencyCode>{s}</ram:InvoiceCurrencyCode>\n", .{cur});
 
+    const totals = inv.totals;
     for (totals.groups) |g| {
-        const basis = try model.money(a, g.basis_cents);
-        const tax = try model.money(a, g.tax_cents);
-        const rate = try model.money(a, g.rate_bp);
-        const cat = if (g.rate_bp == 0) "Z" else "S";
+        const basis = try model.fixed2(a, g.basis);
+        const tax = try model.fixed2(a, g.tax);
+        const rate = try model.fixed2(a, g.rate);
         try w.writeAll("      <ram:ApplicableTradeTax>\n");
         try w.print("        <ram:CalculatedAmount>{s}</ram:CalculatedAmount>\n", .{tax});
         try w.writeAll("        <ram:TypeCode>VAT</ram:TypeCode>\n");
         try w.print("        <ram:BasisAmount>{s}</ram:BasisAmount>\n", .{basis});
-        try w.print("        <ram:CategoryCode>{s}</ram:CategoryCode>\n", .{cat});
+        try w.print("        <ram:CategoryCode>{s}</ram:CategoryCode>\n", .{model.vatCategory(g.rate)});
         try w.print("        <ram:RateApplicablePercent>{s}</ram:RateApplicablePercent>\n", .{rate});
         try w.writeAll("      </ram:ApplicableTradeTax>\n");
     }
 
-    if (inv.dueDate.len > 0) {
-        const due = try model.dateYYYYMMDD(a, inv.dueDate);
-        if (due.len == 8) {
-            try w.print("      <ram:SpecifiedTradePaymentTerms>\n        <ram:DueDateDateTime>\n          <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n        </ram:DueDateDateTime>\n      </ram:SpecifiedTradePaymentTerms>\n", .{due});
-        }
+    if (inv.due_date) |due_date| {
+        var due_buf: [8]u8 = undefined;
+        try w.print("      <ram:SpecifiedTradePaymentTerms>\n        <ram:DueDateDateTime>\n          <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n        </ram:DueDateDateTime>\n      </ram:SpecifiedTradePaymentTerms>\n", .{due_date.compact(&due_buf)});
     }
 
-    const line_total = try model.money(a, totals.line_total_cents);
-    const tax_total = try model.money(a, totals.tax_total_cents);
-    const grand = try model.money(a, totals.grand_total_cents);
+    const line_total = try model.fixed2(a, totals.line_total);
+    const tax_total = try model.fixed2(a, totals.tax_total);
+    const grand = try model.fixed2(a, totals.grand_total);
     try w.writeAll("      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>\n");
     try w.print("        <ram:LineTotalAmount>{s}</ram:LineTotalAmount>\n", .{line_total});
     try w.print("        <ram:TaxBasisTotalAmount>{s}</ram:TaxBasisTotalAmount>\n", .{line_total});
@@ -150,42 +145,33 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice, totals: model.Totals
     try w.writeAll("</rsm:CrossIndustryInvoice>\n");
 }
 
+fn optElem(w: *Writer, tag: []const u8, value: ?[]const u8) !void {
+    const v = value orelse return;
+    try w.print("          <ram:{s}>", .{tag});
+    try esc(w, v);
+    try w.print("</ram:{s}>\n", .{tag});
+}
+
 fn writeParty(w: *Writer, tag: []const u8, p: model.Party) !void {
     try w.print("      <ram:{s}>\n        <ram:Name>", .{tag});
     try esc(w, p.name);
     try w.writeAll("</ram:Name>\n");
-    if (p.street.len > 0 or p.zip.len > 0 or p.city.len > 0 or p.country.len > 0) {
+    if (p.street != null or p.zip != null or p.city != null or p.country != null) {
         try w.writeAll("        <ram:PostalTradeAddress>\n");
-        if (p.zip.len > 0) {
-            try w.writeAll("          <ram:PostcodeCode>");
-            try esc(w, p.zip);
-            try w.writeAll("</ram:PostcodeCode>\n");
-        }
-        if (p.street.len > 0) {
-            try w.writeAll("          <ram:LineOne>");
-            try esc(w, p.street);
-            try w.writeAll("</ram:LineOne>\n");
-        }
-        if (p.city.len > 0) {
-            try w.writeAll("          <ram:CityName>");
-            try esc(w, p.city);
-            try w.writeAll("</ram:CityName>\n");
-        }
-        if (p.country.len > 0) {
-            try w.writeAll("          <ram:CountryID>");
-            try esc(w, p.country);
-            try w.writeAll("</ram:CountryID>\n");
-        }
+        try optElem(w, "PostcodeCode", p.zip);
+        try optElem(w, "LineOne", p.street);
+        try optElem(w, "CityName", p.city);
+        if (p.country) |c| try w.print("          <ram:CountryID>{s}</ram:CountryID>\n", .{c.text});
         try w.writeAll("        </ram:PostalTradeAddress>\n");
     }
-    if (p.email.len > 0) {
+    if (p.email) |email| {
         try w.writeAll("        <ram:URIUniversalCommunication>\n          <ram:URIID schemeID=\"EM\">");
-        try esc(w, p.email);
+        try esc(w, email);
         try w.writeAll("</ram:URIID>\n        </ram:URIUniversalCommunication>\n");
     }
-    if (p.vatId.len > 0) {
+    if (p.vat_id) |vat_id| {
         try w.writeAll("        <ram:SpecifiedTaxRegistration>\n          <ram:ID schemeID=\"VA\">");
-        try esc(w, p.vatId);
+        try esc(w, vat_id);
         try w.writeAll("</ram:ID>\n        </ram:SpecifiedTaxRegistration>\n");
     }
     try w.print("      </ram:{s}>\n", .{tag});
@@ -195,18 +181,13 @@ test "xml builds and contains key fields" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inv: model.Invoice = .{
-        .invoiceNumber = "RE-1",
-        .issueDate = "2024-06-01",
-        .currency = "EUR",
-        .seller = .{ .name = "Muster GmbH", .country = "DE", .vatId = "DE123456789" },
-        .buyer = .{ .name = "Kunde AG" },
-        .items = &.{.{ .description = "Beratung", .quantity = 10, .unit = "HUR", .unitPrice = 100, .taxRate = 19 }},
-    };
-    const totals = try model.computeTotals(a, inv);
-    const xml = try build(a, inv, totals);
+    const inv = try model.parse(a, model.example_json);
+    const xml = try build(a, inv);
     try std.testing.expect(std.mem.indexOf(u8, xml, "urn:factur-x.eu:1p0:basic") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:ID>RE-1</ram:ID>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "20240601") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:GrandTotalAmount>1190.00</ram:GrandTotalAmount>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:ID>RE-2024-001</ram:ID>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml, "format=\"102\">20240601<") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml, "format=\"102\">20240630<") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:BilledQuantity unitCode=\"C62\">1.00</ram:BilledQuantity>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:CountryID>DE</ram:CountryID>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:GrandTotalAmount>1801.59</ram:GrandTotalAmount>") != null);
 }

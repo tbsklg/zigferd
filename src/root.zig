@@ -23,9 +23,8 @@ pub fn generate(gpa: Allocator, json: []const u8) (Error || Allocator.Error)![]u
     const a = arena.allocator();
 
     const inv = try model.parse(a, json);
-    const totals = try model.computeTotals(a, inv);
-    const invoice_xml = try xml.build(a, inv, totals);
-    const bytes = try pdf.build(a, inv, totals, invoice_xml);
+    const invoice_xml = try xml.build(a, inv);
+    const bytes = try pdf.build(a, inv, invoice_xml);
     return gpa.dupe(u8, bytes);
 }
 

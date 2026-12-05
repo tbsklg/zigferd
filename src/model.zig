@@ -1,192 +1,508 @@
-//! Invoice data model, JSON parsing, and amount/formatting helpers.
+//! Invoice data model. `parse` is the only way from untrusted JSON to an
+//! `Invoice`; downstream code only formats it and never re-checks fields.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
-/// A trade party (seller or buyer).
+pub const Cents = i64;
+/// Quantity scaled by 100, e.g. 1.5 -> 150.
+pub const Hundredths = i64;
+/// VAT percent scaled by 100, e.g. 19% -> 1900.
+pub const BasisPoints = u16;
+
+pub const Date = struct {
+    year: u16,
+    month: u8,
+    day: u8,
+
+    /// Parses "YYYY-MM-DD"; rejects dates that do not exist.
+    pub fn parse(s: []const u8) ?Date {
+        if (s.len != 10 or s[4] != '-' or s[7] != '-') return null;
+        const y = digits(s[0..4]) orelse return null;
+        const m = digits(s[5..7]) orelse return null;
+        const d = digits(s[8..10]) orelse return null;
+        if (y < 1000 or m < 1 or m > 12 or d < 1 or d > daysInMonth(y, m)) return null;
+        return .{ .year = @intCast(y), .month = @intCast(m), .day = @intCast(d) };
+    }
+
+    /// "YYYYMMDD" (CII format 102).
+    pub fn compact(self: Date, buf: *[8]u8) []const u8 {
+        putDigits(buf[0..4], self.year);
+        putDigits(buf[4..6], self.month);
+        putDigits(buf[6..8], self.day);
+        return buf;
+    }
+
+    /// "YYYY-MM-DD".
+    pub fn iso(self: Date, buf: *[10]u8) []const u8 {
+        putDigits(buf[0..4], self.year);
+        buf[4] = '-';
+        putDigits(buf[5..7], self.month);
+        buf[7] = '-';
+        putDigits(buf[8..10], self.day);
+        return buf;
+    }
+
+    fn digits(s: []const u8) ?u32 {
+        var n: u32 = 0;
+        for (s) |c| {
+            if (c < '0' or c > '9') return null;
+            n = n * 10 + (c - '0');
+        }
+        return n;
+    }
+
+    fn daysInMonth(y: u32, m: u32) u32 {
+        return switch (m) {
+            2 => if ((y % 4 == 0 and y % 100 != 0) or y % 400 == 0) 29 else 28,
+            4, 6, 9, 11 => 30,
+            else => 31,
+        };
+    }
+
+    fn putDigits(out: []u8, v: u16) void {
+        var x = v;
+        var i = out.len;
+        while (i > 0) {
+            i -= 1;
+            out[i] = '0' + @as(u8, @intCast(x % 10));
+            x /= 10;
+        }
+    }
+};
+
+/// ISO 4217, uppercase.
+pub const CurrencyCode = struct { text: []const u8 };
+/// ISO 3166-1 alpha-2, uppercase.
+pub const CountryCode = struct { text: []const u8 };
+/// UN/ECE Rec 20, uppercase.
+pub const UnitCode = struct { text: []const u8 };
+
 pub const Party = struct {
+    name: []const u8,
+    street: ?[]const u8,
+    zip: ?[]const u8,
+    city: ?[]const u8,
+    country: ?CountryCode,
+    vat_id: ?[]const u8,
+    email: ?[]const u8,
+};
+
+pub const Line = struct {
+    description: []const u8,
+    quantity: Hundredths,
+    unit: UnitCode,
+    unit_price: Cents,
+    rate: BasisPoints,
+    net: Cents,
+};
+
+pub const TaxGroup = struct {
+    rate: BasisPoints,
+    basis: Cents,
+    tax: Cents,
+};
+
+pub const Totals = struct {
+    groups: []const TaxGroup,
+    line_total: Cents,
+    tax_total: Cents,
+    grand_total: Cents,
+};
+
+pub const Invoice = struct {
+    number: []const u8,
+    issue_date: Date,
+    due_date: ?Date,
+    currency: CurrencyCode,
+    buyer_reference: ?[]const u8,
+    note: ?[]const u8,
+    seller: Party,
+    buyer: Party,
+    lines: []const Line,
+    totals: Totals,
+};
+
+pub fn vatCategory(rate: BasisPoints) []const u8 {
+    return if (rate == 0) "Z" else "S";
+}
+
+const InputParty = struct {
     name: []const u8 = "",
     street: []const u8 = "",
     zip: []const u8 = "",
     city: []const u8 = "",
-    country: []const u8 = "", // ISO 3166-1 alpha-2, e.g. "DE"
-    vatId: []const u8 = "", // VAT identifier, e.g. "DE123456789"
+    country: []const u8 = "",
+    vatId: []const u8 = "",
     email: []const u8 = "",
 };
 
-/// A single invoice line item.
-pub const Item = struct {
+const InputItem = struct {
     description: []const u8 = "",
     quantity: f64 = 0,
-    unit: []const u8 = "C62", // UN/ECE Rec 20 code; C62 = "one/piece", HUR = hour
+    unit: []const u8 = "",
     unitPrice: f64 = 0,
-    taxRate: f64 = 0, // VAT percent, e.g. 19
+    taxRate: f64 = 0,
 };
 
-/// The raw invoice as parsed from the input JSON.
-pub const Invoice = struct {
+const Input = struct {
     invoiceNumber: []const u8 = "",
-    issueDate: []const u8 = "", // ISO date "YYYY-MM-DD"
+    issueDate: []const u8 = "",
     dueDate: []const u8 = "",
-    currency: []const u8 = "EUR",
+    currency: []const u8 = "",
     buyerReference: []const u8 = "",
     note: []const u8 = "",
-    seller: Party = .{},
-    buyer: Party = .{},
-    items: []const Item = &.{},
+    seller: InputParty = .{},
+    buyer: InputParty = .{},
+    items: []const InputItem = &.{},
 };
 
 pub const ParseError = error{
     InvalidJson,
     MissingInvoiceNumber,
     MissingIssueDate,
+    InvalidIssueDate,
+    InvalidDueDate,
+    InvalidCurrency,
     MissingSellerName,
     MissingBuyerName,
+    InvalidCountry,
     NoItems,
+    TooManyItems,
+    MissingItemDescription,
+    InvalidUnit,
+    InvalidQuantity,
+    InvalidUnitPrice,
+    InvalidTaxRate,
+    AmountTooLarge,
 } || Allocator.Error;
 
-/// Parse and validate the input JSON into an `Invoice`.
+const default_currency = "EUR";
+const default_unit = "C62";
+const max_lines = 1000;
+const max_quantity = 1e9;
+const max_unit_price = 1e9;
+/// Keeps the sum over `max_lines` lines within i64.
+const max_line_cents = 1_000_000_000_000_000;
+
 /// All allocations are made in `a` (use an arena).
 pub fn parse(a: Allocator, json: []const u8) ParseError!Invoice {
-    const inv = std.json.parseFromSliceLeaky(Invoice, a, json, .{
+    const raw = std.json.parseFromSliceLeaky(Input, a, json, .{
         .ignore_unknown_fields = true,
         .allocate = .alloc_always,
-    }) catch return error.InvalidJson;
+    }) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidJson,
+    };
 
-    if (inv.invoiceNumber.len == 0) return error.MissingInvoiceNumber;
-    if (inv.issueDate.len == 0) return error.MissingIssueDate;
-    if (inv.seller.name.len == 0) return error.MissingSellerName;
-    if (inv.buyer.name.len == 0) return error.MissingBuyerName;
-    if (inv.items.len == 0) return error.NoItems;
-    return inv;
-}
+    const number = try requiredText(raw.invoiceNumber, error.MissingInvoiceNumber);
 
-/// A VAT breakdown group: all lines sharing one tax rate.
-pub const TaxGroup = struct {
-    rate_bp: i64, // rate in basis points (percent * 100), e.g. 19% -> 1900
-    basis_cents: i64, // net sum this rate applies to
-    tax_cents: i64, // VAT amount for this group
-};
+    const issue_text = try requiredText(raw.issueDate, error.MissingIssueDate);
+    const issue_date = Date.parse(issue_text) orelse return error.InvalidIssueDate;
 
-/// Computed monetary totals, all in integer minor units (cents).
-pub const Totals = struct {
-    line_net_cents: []i64, // net amount per line item
-    groups: []TaxGroup,
-    line_total_cents: i64, // sum of line nets (BT-106)
-    tax_total_cents: i64, // sum of VAT (BT-110)
-    grand_total_cents: i64, // line_total + tax_total (BT-112)
-};
+    const due_date: ?Date = if (optionalText(raw.dueDate)) |s|
+        Date.parse(s) orelse return error.InvalidDueDate
+    else
+        null;
 
-/// Convert a currency/quantity f64 to integer cents, rounded to nearest.
-pub fn toCents(x: f64) i64 {
-    return @intFromFloat(@round(x * 100.0));
-}
+    const currency_text = optionalText(raw.currency) orelse default_currency;
+    const currency = (try parseCode(a, currency_text, 3, 3, false)) orelse return error.InvalidCurrency;
 
-/// Compute line nets, VAT groups, and document totals from the invoice.
-pub fn computeTotals(a: Allocator, inv: Invoice) Allocator.Error!Totals {
-    const nets = try a.alloc(i64, inv.items.len);
-    var groups: std.ArrayList(TaxGroup) = .empty;
+    const seller = try parseParty(a, raw.seller, error.MissingSellerName);
+    const buyer = try parseParty(a, raw.buyer, error.MissingBuyerName);
 
-    var line_total: i64 = 0;
-    for (inv.items, 0..) |item, i| {
-        const net = toCents(item.quantity * item.unitPrice);
-        nets[i] = net;
-        line_total += net;
-
-        const rate_bp = toCents(item.taxRate); // percent * 100
-        // Accumulate into the matching VAT group, or create a new one.
-        var found = false;
-        for (groups.items) |*g| {
-            if (g.rate_bp == rate_bp) {
-                g.basis_cents += net;
-                found = true;
-                break;
-            }
-        }
-        if (!found) try groups.append(a, .{ .rate_bp = rate_bp, .basis_cents = net, .tax_cents = 0 });
-    }
-
-    var tax_total: i64 = 0;
-    for (groups.items) |*g| {
-        // tax = basis * (rate_bp / 10000), rounded to nearest cent.
-        const num: i128 = @as(i128, g.basis_cents) * @as(i128, g.rate_bp);
-        g.tax_cents = @intCast(@divTrunc(num + 5000, 10000));
-        tax_total += g.tax_cents;
-    }
+    if (raw.items.len == 0) return error.NoItems;
+    if (raw.items.len > max_lines) return error.TooManyItems;
+    const lines = try a.alloc(Line, raw.items.len);
+    for (raw.items, lines) |item, *out| out.* = try parseLine(a, item);
 
     return .{
-        .line_net_cents = nets,
-        .groups = groups.items,
-        .line_total_cents = line_total,
-        .tax_total_cents = tax_total,
-        .grand_total_cents = line_total + tax_total,
+        .number = number,
+        .issue_date = issue_date,
+        .due_date = due_date,
+        .currency = .{ .text = currency },
+        .buyer_reference = optionalText(raw.buyerReference),
+        .note = optionalText(raw.note),
+        .seller = seller,
+        .buyer = buyer,
+        .lines = lines,
+        .totals = try computeTotals(a, lines),
     };
 }
 
-/// Format integer cents as a plain decimal string, e.g. 119050 -> "1190.50".
-pub fn money(a: Allocator, cents: i64) Allocator.Error![]u8 {
-    const neg = cents < 0;
-    const abs: u64 = @intCast(if (neg) -cents else cents);
+fn parseParty(a: Allocator, raw: InputParty, missing_name: ParseError) ParseError!Party {
+    const country: ?CountryCode = if (optionalText(raw.country)) |s|
+        .{ .text = (try parseCode(a, s, 2, 2, false)) orelse return error.InvalidCountry }
+    else
+        null;
+    return .{
+        .name = try requiredText(raw.name, missing_name),
+        .street = optionalText(raw.street),
+        .zip = optionalText(raw.zip),
+        .city = optionalText(raw.city),
+        .country = country,
+        .vat_id = optionalText(raw.vatId),
+        .email = optionalText(raw.email),
+    };
+}
+
+fn parseLine(a: Allocator, raw: InputItem) ParseError!Line {
+    const description = try requiredText(raw.description, error.MissingItemDescription);
+    const unit_text = optionalText(raw.unit) orelse default_unit;
+    const unit = (try parseCode(a, unit_text, 2, 3, true)) orelse return error.InvalidUnit;
+
+    const quantity = scaled100(raw.quantity, max_quantity) orelse return error.InvalidQuantity;
+
+    // EN 16931 BR-27: item net price must not be negative.
+    const unit_price = scaled100(raw.unitPrice, max_unit_price) orelse return error.InvalidUnitPrice;
+    if (unit_price < 0) return error.InvalidUnitPrice;
+
+    const rate = scaled100(raw.taxRate, 100) orelse return error.InvalidTaxRate;
+    if (rate < 0) return error.InvalidTaxRate;
+
+    const net = divRound(@as(i128, quantity) * unit_price, 100);
+    if (@abs(net) > max_line_cents) return error.AmountTooLarge;
+
+    return .{
+        .description = description,
+        .quantity = quantity,
+        .unit = .{ .text = unit },
+        .unit_price = unit_price,
+        .rate = @intCast(rate),
+        .net = @intCast(net),
+    };
+}
+
+fn computeTotals(a: Allocator, lines: []const Line) Allocator.Error!Totals {
+    var groups: std.ArrayList(TaxGroup) = .empty;
+    var line_total: Cents = 0;
+    for (lines) |ln| {
+        line_total += ln.net;
+        for (groups.items) |*g| {
+            if (g.rate == ln.rate) {
+                g.basis += ln.net;
+                break;
+            }
+        } else try groups.append(a, .{ .rate = ln.rate, .basis = ln.net, .tax = 0 });
+    }
+
+    var tax_total: Cents = 0;
+    for (groups.items) |*g| {
+        g.tax = @intCast(divRound(@as(i128, g.basis) * g.rate, 10_000));
+        tax_total += g.tax;
+    }
+
+    return .{
+        .groups = groups.items,
+        .line_total = line_total,
+        .tax_total = tax_total,
+        .grand_total = line_total + tax_total,
+    };
+}
+
+fn trim(s: []const u8) []const u8 {
+    return std.mem.trim(u8, s, " \t\r\n");
+}
+
+fn requiredText(s: []const u8, missing: ParseError) ParseError![]const u8 {
+    const t = trim(s);
+    if (t.len == 0) return missing;
+    return t;
+}
+
+fn optionalText(s: []const u8) ?[]const u8 {
+    const t = trim(s);
+    return if (t.len == 0) null else t;
+}
+
+/// Returns an uppercased copy, or null if `s` is not a code of that shape.
+fn parseCode(a: Allocator, s: []const u8, min_len: usize, max_len: usize, allow_digits: bool) Allocator.Error!?[]const u8 {
+    if (s.len < min_len or s.len > max_len) return null;
+    for (s) |c| {
+        if (!(std.ascii.isAlphabetic(c) or (allow_digits and std.ascii.isDigit(c)))) return null;
+    }
+    const out = try a.alloc(u8, s.len);
+    for (s, out) |c, *o| o.* = std.ascii.toUpper(c);
+    return out;
+}
+
+fn scaled100(x: f64, max_abs: f64) ?i64 {
+    if (!std.math.isFinite(x) or @abs(x) > max_abs) return null;
+    const v: i64 = @intFromFloat(@round(x * 100.0));
+    return v;
+}
+
+/// Rounds half away from zero; `d` must be positive.
+fn divRound(n: i128, d: i128) i128 {
+    const half = @divTrunc(d, 2);
+    return if (n >= 0) @divTrunc(n + half, d) else @divTrunc(n - half, d);
+}
+
+/// Formats a value scaled by 100 with two decimals, e.g. 119050 -> "1190.50".
+pub fn fixed2(a: Allocator, v: i64) Allocator.Error![]u8 {
+    const abs: u64 = @abs(v);
     return std.fmt.allocPrint(a, "{s}{d}.{d:0>2}", .{
-        if (neg) "-" else "",
+        if (v < 0) "-" else "",
         abs / 100,
         abs % 100,
     });
 }
 
-/// Format an f64 amount/quantity with exactly two decimals.
-pub fn decimal2(a: Allocator, x: f64) Allocator.Error![]u8 {
-    return money(a, toCents(x));
+pub const example_json =
+    \\{
+    \\  "invoiceNumber": "RE-2024-001",
+    \\  "issueDate": "2024-06-01",
+    \\  "dueDate": "2024-06-30",
+    \\  "currency": "EUR",
+    \\  "buyerReference": "PO-42",
+    \\  "note": "Zahlbar innerhalb von 30 Tagen.",
+    \\  "seller": { "name": "Muster GmbH", "street": "Musterstr. 1", "zip": "12345", "city": "Berlin", "country": "DE", "vatId": "DE123456789" },
+    \\  "buyer": { "name": "Kunde AG", "street": "Kundenweg 2", "zip": "54321", "city": "Koeln", "country": "DE" },
+    \\  "items": [
+    \\    { "description": "Beratung", "quantity": 10, "unit": "HUR", "unitPrice": 100.0, "taxRate": 19.0 },
+    \\    { "description": "Lizenz", "quantity": 1, "unit": "C62", "unitPrice": 500.0, "taxRate": 19.0 },
+    \\    { "description": "Versand", "quantity": 1, "unitPrice": 15.5, "taxRate": 7 }
+    \\  ]
+    \\}
+;
+
+fn expectParseError(expected: ParseError, json: []const u8) !void {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    try std.testing.expectError(expected, parse(arena.allocator(), json));
 }
 
-/// Convert an ISO date "YYYY-MM-DD" to the CII "102" format "YYYYMMDD".
-/// Keeps only the first 8 digits found; returns "" if there are fewer.
-pub fn dateYYYYMMDD(a: Allocator, iso: []const u8) Allocator.Error![]u8 {
-    var buf: [8]u8 = undefined;
-    var n: usize = 0;
-    for (iso) |c| {
-        if (c >= '0' and c <= '9') {
-            if (n == 8) break;
-            buf[n] = c;
-            n += 1;
-        }
-    }
-    if (n < 8) return a.dupe(u8, "");
-    return a.dupe(u8, buf[0..8]);
+fn withItem(comptime item: []const u8) []const u8 {
+    return
+    \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"}, "items": [
+    ++ item ++
+        \\] }
+    ;
 }
 
-test "computeTotals single rate" {
+test "parse example invoice" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const inv = try parse(arena.allocator(), example_json);
+
+    try std.testing.expectEqualStrings("RE-2024-001", inv.number);
+    try std.testing.expectEqual(Date{ .year = 2024, .month = 6, .day = 1 }, inv.issue_date);
+    try std.testing.expectEqual(Date{ .year = 2024, .month = 6, .day = 30 }, inv.due_date.?);
+    try std.testing.expectEqualStrings("EUR", inv.currency.text);
+    try std.testing.expectEqualStrings("DE", inv.seller.country.?.text);
+    try std.testing.expect(inv.buyer.vat_id == null);
+    try std.testing.expectEqualStrings("C62", inv.lines[2].unit.text);
+
+    try std.testing.expectEqual(@as(Cents, 100000), inv.lines[0].net);
+    try std.testing.expectEqual(@as(Cents, 1550), inv.lines[2].net);
+    try std.testing.expectEqual(@as(usize, 2), inv.totals.groups.len);
+    try std.testing.expectEqual(@as(Cents, 151550), inv.totals.line_total);
+    try std.testing.expectEqual(@as(Cents, 28609), inv.totals.tax_total);
+    try std.testing.expectEqual(@as(Cents, 180159), inv.totals.grand_total);
+}
+
+test "empty optional fields become null and codes are uppercased" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const inv = try parse(arena.allocator(),
+        \\{ "invoiceNumber": " 7 ", "issueDate": "2024-02-29", "dueDate": "", "currency": "usd", "note": "  ",
+        \\  "seller": {"name":"S", "country": "de"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"x","quantity":1,"unit":"hur","unitPrice":1,"taxRate":0}] }
+    );
+    try std.testing.expectEqualStrings("7", inv.number);
+    try std.testing.expect(inv.due_date == null);
+    try std.testing.expect(inv.note == null);
+    try std.testing.expectEqualStrings("USD", inv.currency.text);
+    try std.testing.expectEqualStrings("DE", inv.seller.country.?.text);
+    try std.testing.expectEqualStrings("HUR", inv.lines[0].unit.text);
+    try std.testing.expectEqualStrings("Z", vatCategory(inv.lines[0].rate));
+}
+
+test "parse rejects missing required fields" {
+    try expectParseError(error.InvalidJson, "{");
+    try expectParseError(error.MissingInvoiceNumber,
+        \\{ "issueDate": "2024-01-01", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.MissingIssueDate,
+        \\{ "invoiceNumber": "1", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.MissingSellerName,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":" "}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.NoItems,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [] }
+    );
+    try expectParseError(error.MissingItemDescription, withItem(
+        \\{"quantity":1,"unitPrice":1,"taxRate":0}
+    ));
+}
+
+test "parse rejects malformed dates and codes" {
+    try expectParseError(error.InvalidIssueDate,
+        \\{ "invoiceNumber": "1", "issueDate": "1.6.24", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.InvalidIssueDate,
+        \\{ "invoiceNumber": "1", "issueDate": "2023-02-29", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.InvalidDueDate,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "dueDate": "soon", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.InvalidCurrency,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "currency": "EURO", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.InvalidCountry,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"a", "country":"Germany"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.InvalidUnit, withItem(
+        \\{"description":"x","quantity":1,"unit":"piece","unitPrice":1,"taxRate":0}
+    ));
+}
+
+test "parse rejects out-of-range numbers instead of overflowing" {
+    try expectParseError(error.InvalidUnitPrice, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":1e300,"taxRate":19}
+    ));
+    try expectParseError(error.InvalidUnitPrice, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":-5,"taxRate":19}
+    ));
+    try expectParseError(error.InvalidQuantity, withItem(
+        \\{"description":"x","quantity":1e300,"unitPrice":1,"taxRate":19}
+    ));
+    try expectParseError(error.InvalidTaxRate, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":1,"taxRate":150}
+    ));
+    try expectParseError(error.InvalidTaxRate, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":1,"taxRate":-1}
+    ));
+    try expectParseError(error.AmountTooLarge, withItem(
+        \\{"description":"x","quantity":1e9,"unitPrice":1e9,"taxRate":19}
+    ));
+}
+
+test "Date parse and format" {
+    try std.testing.expect(Date.parse("2024-13-01") == null);
+    try std.testing.expect(Date.parse("2024-04-31") == null);
+    try std.testing.expect(Date.parse("2024-4-01") == null);
+    try std.testing.expect(Date.parse("1900-02-29") == null);
+    try std.testing.expect(Date.parse("2000-02-29") != null);
+
+    const d = Date.parse("2024-06-01").?;
+    var b8: [8]u8 = undefined;
+    var b10: [10]u8 = undefined;
+    try std.testing.expectEqualStrings("20240601", d.compact(&b8));
+    try std.testing.expectEqualStrings("2024-06-01", d.iso(&b10));
+}
+
+test "fixed2 formatting" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
-    const inv: Invoice = .{
-        .invoiceNumber = "1",
-        .issueDate = "2024-01-01",
-        .seller = .{ .name = "S" },
-        .buyer = .{ .name = "B" },
-        .items = &.{
-            .{ .description = "A", .quantity = 10, .unitPrice = 100, .taxRate = 19 },
-            .{ .description = "B", .quantity = 2, .unitPrice = 50, .taxRate = 19 },
-        },
-    };
-    const t = try computeTotals(a, inv);
-    try std.testing.expectEqual(@as(i64, 110000), t.line_total_cents);
-    try std.testing.expectEqual(@as(usize, 1), t.groups.len);
-    try std.testing.expectEqual(@as(i64, 20900), t.tax_total_cents);
-    try std.testing.expectEqual(@as(i64, 130900), t.grand_total_cents);
+    try std.testing.expectEqualStrings("1190.50", try fixed2(a, 119050));
+    try std.testing.expectEqualStrings("0.09", try fixed2(a, 9));
+    try std.testing.expectEqualStrings("-19.00", try fixed2(a, -1900));
 }
 
-test "money formatting" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try std.testing.expectEqualStrings("1190.50", try money(a, 119050));
-    try std.testing.expectEqualStrings("0.09", try money(a, 9));
-    try std.testing.expectEqualStrings("19.00", try money(a, 1900));
-}
-
-test "date conversion" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    try std.testing.expectEqualStrings("20240601", try dateYYYYMMDD(a, "2024-06-01"));
+test "divRound rounds half away from zero" {
+    try std.testing.expectEqual(@as(i128, 2), divRound(150, 100));
+    try std.testing.expectEqual(@as(i128, -2), divRound(-150, 100));
+    try std.testing.expectEqual(@as(i128, 1), divRound(149, 100));
 }

@@ -11,7 +11,10 @@
   env.GREET = "devenv";
 
   # https://devenv.sh/packages/
-  packages = [ pkgs.git ];
+  packages = [
+    pkgs.git
+    pkgs.python3 # serves web/ locally: python3 -m http.server
+  ];
 
   # https://devenv.sh/languages/
   # languages.rust.enable = true;

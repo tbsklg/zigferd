@@ -212,15 +212,16 @@ function collect() {
 function recalc() {
   const inv = collect();
   const groups = new Map();
+  const r = x => Math.sign(x) * Math.round(Math.abs(x));
   let net = 0;
   for (const it of inv.items) {
-    const c = Math.round(it.quantity * it.unitPrice * 100);
+    const c = r(r(it.quantity * 100) * r(it.unitPrice * 100) / 100);
     net += c;
-    const key = Math.round(it.taxRate * 100);
+    const key = r(it.taxRate * 100);
     groups.set(key, (groups.get(key) || 0) + c);
   }
   let tax = 0;
-  for (const [bp, basis] of groups) tax += Math.round((basis * bp) / 10000);
+  for (const [bp, basis] of groups) tax += r((basis * bp) / 10000);
   const cur = inv.currency || "EUR";
   const m = c => (c/100).toFixed(2) + " " + cur;
   document.getElementById("totals").innerHTML =
