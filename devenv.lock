@@ -70,6 +70,22 @@
         "type": "github"
       }
     },
+    "git-native-issuez": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1796399765,
+        "narHash": "sha256-l8lmUJajuaJu2SMfFEIrGfGWCcmuXdvEFyf7YGWi5ow=",
+        "owner": "EuroZig",
+        "repo": "git-native-issuez",
+        "rev": "1d218eae47ae6a89b8fed8dac63994d788b3b72f",
+        "type": "github"
+      },
+      "original": {
+        "owner": "EuroZig",
+        "repo": "git-native-issuez",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "inputs": {
         "nixpkgs-src": "nixpkgs-src"
@@ -110,6 +126,7 @@
       "inputs": {
         "devenv": "devenv",
         "git-hooks": "git-hooks",
+        "git-native-issuez": "git-native-issuez",
         "nixpkgs": "nixpkgs",
         "zig-overlay": "zig-overlay",
         "zls": "zls"
