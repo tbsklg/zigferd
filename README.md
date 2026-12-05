@@ -87,7 +87,8 @@ zig build
 ```
 
 `invoiceNumber`, `issueDate`, `seller.name`, `buyer.name` and at least one line
-item with a `description` are required. Empty strings count as absent.
+item are required; every item needs `description`, `quantity`, `unitPrice` and
+`taxRate` (there is no default rate). Empty strings count as absent.
 
 - Dates are `YYYY-MM-DD` and must exist.
 - `currency` is a 3-letter ISO 4217 code (default `EUR`), `country` a 2-letter

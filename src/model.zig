@@ -128,10 +128,10 @@ const InputParty = struct {
 
 const InputItem = struct {
     description: []const u8 = "",
-    quantity: f64 = 0,
+    quantity: ?f64 = null,
     unit: []const u8 = "",
-    unitPrice: f64 = 0,
-    taxRate: f64 = 0,
+    unitPrice: ?f64 = null,
+    taxRate: ?f64 = null,
 };
 
 const Input = struct {
@@ -160,6 +160,9 @@ pub const ParseError = error{
     TooManyItems,
     MissingItemDescription,
     InvalidUnit,
+    MissingQuantity,
+    MissingUnitPrice,
+    MissingTaxRate,
     InvalidQuantity,
     InvalidUnitPrice,
     InvalidTaxRate,
@@ -238,13 +241,18 @@ fn parseLine(a: Allocator, raw: InputItem) ParseError!Line {
     const unit_text = optionalText(raw.unit) orelse default_unit;
     const unit = (try parseCode(a, unit_text, 2, 3, true)) orelse return error.InvalidUnit;
 
-    const quantity = scaled100(raw.quantity, max_quantity) orelse return error.InvalidQuantity;
+    const raw_quantity = raw.quantity orelse return error.MissingQuantity;
+    const raw_unit_price = raw.unitPrice orelse return error.MissingUnitPrice;
+    // A missing rate must not default to 0, which would make the line zero-rated (Z).
+    const raw_rate = raw.taxRate orelse return error.MissingTaxRate;
+
+    const quantity = scaled100(raw_quantity, max_quantity) orelse return error.InvalidQuantity;
 
     // EN 16931 BR-27
-    const unit_price = scaled100(raw.unitPrice, max_unit_price) orelse return error.InvalidUnitPrice;
+    const unit_price = scaled100(raw_unit_price, max_unit_price) orelse return error.InvalidUnitPrice;
     if (unit_price < 0) return error.InvalidUnitPrice;
 
-    const rate = scaled100(raw.taxRate, 100) orelse return error.InvalidTaxRate;
+    const rate = scaled100(raw_rate, 100) orelse return error.InvalidTaxRate;
     if (rate < 0) return error.InvalidTaxRate;
 
     const net = divRoundHalfAwayFromZero(@as(i128, quantity) * unit_price, 100);
@@ -418,6 +426,27 @@ test "parse rejects missing required fields" {
     );
     try expectParseError(error.MissingItemDescription, withItem(
         \\{"quantity":1,"unitPrice":1,"taxRate":0}
+    ));
+}
+
+test "parse rejects line items with missing numbers" {
+    try expectParseError(error.MissingQuantity, withItem(
+        \\{"description":"x","unitPrice":1,"taxRate":19}
+    ));
+    try expectParseError(error.MissingQuantity, withItem(
+        \\{"description":"x","quantity":null,"unitPrice":1,"taxRate":19}
+    ));
+    try expectParseError(error.MissingUnitPrice, withItem(
+        \\{"description":"x","quantity":1,"taxRate":19}
+    ));
+    try expectParseError(error.MissingUnitPrice, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":null,"taxRate":19}
+    ));
+    try expectParseError(error.MissingTaxRate, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":1}
+    ));
+    try expectParseError(error.MissingTaxRate, withItem(
+        \\{"description":"x","quantity":1,"unitPrice":1,"taxRate":null}
     ));
 }
 

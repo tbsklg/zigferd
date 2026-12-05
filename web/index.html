@@ -185,7 +185,8 @@ addItem("Versand", "1", "C62", "15.50", "7");
 document.getElementById("addItem").onclick = () => addItem();
 
 // ---------------- Build JSON from the form ----------------
-function num(v){ const n = parseFloat(v); return isFinite(n) ? n : 0; }
+// Blank or unparseable cells become null so the parser rejects them instead of using 0.
+function num(v){ const n = parseFloat(v); return isFinite(n) ? n : null; }
 function collect() {
   const f = document.getElementById("form");
   const g = n => f.elements[n]?.value.trim() ?? "";
@@ -215,6 +216,7 @@ function recalc() {
   const r = x => Math.sign(x) * Math.round(Math.abs(x));
   let net = 0;
   for (const it of inv.items) {
+    if (it.quantity === null || it.unitPrice === null || it.taxRate === null) continue;
     const c = r(r(it.quantity * 100) * r(it.unitPrice * 100) / 100);
     net += c;
     const key = r(it.taxRate * 100);
