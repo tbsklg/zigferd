@@ -1,9 +1,3 @@
-//! Native CLI for local testing: reads an invoice JSON file and writes a
-//! ZUGFeRD/Factur-X PDF.
-//!
-//!   zigferd <input.json> [output.pdf]
-//!
-//! With no output path it writes "<input without .json>.pdf", or "invoice.pdf".
 const std = @import("std");
 const zigferd = @import("zigferd");
 
@@ -15,7 +9,6 @@ pub fn main(init: std.process.Init) !void {
     var stderr: std.Io.File.Writer = .init(.stderr(), io, &err_buf);
     const ew = &stderr.interface;
 
-    // Collect positional args (skip argv[0]).
     var it = init.minimal.args.iterate();
     _ = it.skip();
     const input_path = it.next() orelse {

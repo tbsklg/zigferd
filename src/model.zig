@@ -1,12 +1,8 @@
-//! Invoice data model. `parse` is the only way from untrusted JSON to an
-//! `Invoice`; downstream code only formats it and never re-checks fields.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
 pub const Cents = i64;
-/// Quantity scaled by 100, e.g. 1.5 -> 150.
 pub const Hundredths = i64;
-/// VAT percent scaled by 100, e.g. 19% -> 1900.
 pub const BasisPoints = u16;
 
 pub const Date = struct {
@@ -14,8 +10,7 @@ pub const Date = struct {
     month: u8,
     day: u8,
 
-    /// Parses "YYYY-MM-DD"; rejects dates that do not exist.
-    pub fn parse(s: []const u8) ?Date {
+    pub fn parseIso8601(s: []const u8) ?Date {
         if (s.len != 10 or s[4] != '-' or s[7] != '-') return null;
         const y = digits(s[0..4]) orelse return null;
         const m = digits(s[5..7]) orelse return null;
@@ -24,16 +19,14 @@ pub const Date = struct {
         return .{ .year = @intCast(y), .month = @intCast(m), .day = @intCast(d) };
     }
 
-    /// "YYYYMMDD" (CII format 102).
-    pub fn compact(self: Date, buf: *[8]u8) []const u8 {
+    pub fn yyyymmdd(self: Date, buf: *[8]u8) []const u8 {
         putDigits(buf[0..4], self.year);
         putDigits(buf[4..6], self.month);
         putDigits(buf[6..8], self.day);
         return buf;
     }
 
-    /// "YYYY-MM-DD".
-    pub fn iso(self: Date, buf: *[10]u8) []const u8 {
+    pub fn iso8601(self: Date, buf: *[10]u8) []const u8 {
         putDigits(buf[0..4], self.year);
         buf[4] = '-';
         putDigits(buf[5..7], self.month);
@@ -70,11 +63,8 @@ pub const Date = struct {
     }
 };
 
-/// ISO 4217, uppercase.
 pub const CurrencyCode = struct { text: []const u8 };
-/// ISO 3166-1 alpha-2, uppercase.
 pub const CountryCode = struct { text: []const u8 };
-/// UN/ECE Rec 20, uppercase.
 pub const UnitCode = struct { text: []const u8 };
 
 pub const Party = struct {
@@ -181,10 +171,8 @@ const default_unit = "C62";
 const max_lines = 1000;
 const max_quantity = 1e9;
 const max_unit_price = 1e9;
-/// Keeps the sum over `max_lines` lines within i64.
-const max_line_cents = 1_000_000_000_000_000;
+const max_line_cents = std.math.maxInt(Cents) / (max_lines * 2);
 
-/// All allocations are made in `a` (use an arena).
 pub fn parse(a: Allocator, json: []const u8) ParseError!Invoice {
     const raw = std.json.parseFromSliceLeaky(Input, a, json, .{
         .ignore_unknown_fields = true,
@@ -197,10 +185,10 @@ pub fn parse(a: Allocator, json: []const u8) ParseError!Invoice {
     const number = try requiredText(raw.invoiceNumber, error.MissingInvoiceNumber);
 
     const issue_text = try requiredText(raw.issueDate, error.MissingIssueDate);
-    const issue_date = Date.parse(issue_text) orelse return error.InvalidIssueDate;
+    const issue_date = Date.parseIso8601(issue_text) orelse return error.InvalidIssueDate;
 
     const due_date: ?Date = if (optionalText(raw.dueDate)) |s|
-        Date.parse(s) orelse return error.InvalidDueDate
+        Date.parseIso8601(s) orelse return error.InvalidDueDate
     else
         null;
 
@@ -252,14 +240,14 @@ fn parseLine(a: Allocator, raw: InputItem) ParseError!Line {
 
     const quantity = scaled100(raw.quantity, max_quantity) orelse return error.InvalidQuantity;
 
-    // EN 16931 BR-27: item net price must not be negative.
+    // EN 16931 BR-27
     const unit_price = scaled100(raw.unitPrice, max_unit_price) orelse return error.InvalidUnitPrice;
     if (unit_price < 0) return error.InvalidUnitPrice;
 
     const rate = scaled100(raw.taxRate, 100) orelse return error.InvalidTaxRate;
     if (rate < 0) return error.InvalidTaxRate;
 
-    const net = divRound(@as(i128, quantity) * unit_price, 100);
+    const net = divRoundHalfAwayFromZero(@as(i128, quantity) * unit_price, 100);
     if (@abs(net) > max_line_cents) return error.AmountTooLarge;
 
     return .{
@@ -287,7 +275,7 @@ fn computeTotals(a: Allocator, lines: []const Line) Allocator.Error!Totals {
 
     var tax_total: Cents = 0;
     for (groups.items) |*g| {
-        g.tax = @intCast(divRound(@as(i128, g.basis) * g.rate, 10_000));
+        g.tax = @intCast(divRoundHalfAwayFromZero(@as(i128, g.basis) * g.rate, 10_000));
         tax_total += g.tax;
     }
 
@@ -314,7 +302,6 @@ fn optionalText(s: []const u8) ?[]const u8 {
     return if (t.len == 0) null else t;
 }
 
-/// Returns an uppercased copy, or null if `s` is not a code of that shape.
 fn parseCode(a: Allocator, s: []const u8, min_len: usize, max_len: usize, allow_digits: bool) Allocator.Error!?[]const u8 {
     if (s.len < min_len or s.len > max_len) return null;
     for (s) |c| {
@@ -331,13 +318,11 @@ fn scaled100(x: f64, max_abs: f64) ?i64 {
     return v;
 }
 
-/// Rounds half away from zero; `d` must be positive.
-fn divRound(n: i128, d: i128) i128 {
+fn divRoundHalfAwayFromZero(n: i128, d: i128) i128 {
     const half = @divTrunc(d, 2);
     return if (n >= 0) @divTrunc(n + half, d) else @divTrunc(n - half, d);
 }
 
-/// Formats a value scaled by 100 with two decimals, e.g. 119050 -> "1190.50".
 pub fn fixed2(a: Allocator, v: i64) Allocator.Error![]u8 {
     const abs: u64 = @abs(v);
     return std.fmt.allocPrint(a, "{s}{d}.{d:0>2}", .{
@@ -479,17 +464,17 @@ test "parse rejects out-of-range numbers instead of overflowing" {
 }
 
 test "Date parse and format" {
-    try std.testing.expect(Date.parse("2024-13-01") == null);
-    try std.testing.expect(Date.parse("2024-04-31") == null);
-    try std.testing.expect(Date.parse("2024-4-01") == null);
-    try std.testing.expect(Date.parse("1900-02-29") == null);
-    try std.testing.expect(Date.parse("2000-02-29") != null);
+    try std.testing.expect(Date.parseIso8601("2024-13-01") == null);
+    try std.testing.expect(Date.parseIso8601("2024-04-31") == null);
+    try std.testing.expect(Date.parseIso8601("2024-4-01") == null);
+    try std.testing.expect(Date.parseIso8601("1900-02-29") == null);
+    try std.testing.expect(Date.parseIso8601("2000-02-29") != null);
 
-    const d = Date.parse("2024-06-01").?;
+    const d = Date.parseIso8601("2024-06-01").?;
     var b8: [8]u8 = undefined;
     var b10: [10]u8 = undefined;
-    try std.testing.expectEqualStrings("20240601", d.compact(&b8));
-    try std.testing.expectEqualStrings("2024-06-01", d.iso(&b10));
+    try std.testing.expectEqualStrings("20240601", d.yyyymmdd(&b8));
+    try std.testing.expectEqualStrings("2024-06-01", d.iso8601(&b10));
 }
 
 test "fixed2 formatting" {
@@ -502,7 +487,7 @@ test "fixed2 formatting" {
 }
 
 test "divRound rounds half away from zero" {
-    try std.testing.expectEqual(@as(i128, 2), divRound(150, 100));
-    try std.testing.expectEqual(@as(i128, -2), divRound(-150, 100));
-    try std.testing.expectEqual(@as(i128, 1), divRound(149, 100));
+    try std.testing.expectEqual(@as(i128, 2), divRoundHalfAwayFromZero(150, 100));
+    try std.testing.expectEqual(@as(i128, -2), divRoundHalfAwayFromZero(-150, 100));
+    try std.testing.expectEqual(@as(i128, 1), divRoundHalfAwayFromZero(149, 100));
 }

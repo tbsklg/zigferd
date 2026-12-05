@@ -1,17 +1,12 @@
-//! Generates a Factur-X / ZUGFeRD Cross Industry Invoice (CII) XML document
-//! at the BASIC profile level. This is the metadata that gets embedded into
-//! the PDF as `factur-x.xml`.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const model = @import("model.zig");
 
 const Writer = std.Io.Writer;
 
-/// Factur-X BASIC profile guideline identifier (BT-24).
-const guideline_basic = "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic";
+const guideline_id_factur_x_basic = "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic";
 
-/// Write `s` to `w`, escaping the five XML special characters.
-fn esc(w: *Writer, s: []const u8) Writer.Error!void {
+pub fn esc(w: *Writer, s: []const u8) Writer.Error!void {
     for (s) |c| {
         switch (c) {
             '&' => try w.writeAll("&amp;"),
@@ -24,11 +19,9 @@ fn esc(w: *Writer, s: []const u8) Writer.Error!void {
     }
 }
 
-/// Build the CII XML for `inv`. Returned bytes are allocated in `a`.
 pub fn build(a: Allocator, inv: model.Invoice) Allocator.Error![]u8 {
     var aw = Writer.Allocating.init(a);
     const w = &aw.writer;
-    // Allocating writer only fails on OOM; map that to Allocator.Error.
     buildInner(a, w, inv) catch return error.OutOfMemory;
     return aw.toOwnedSlice() catch return error.OutOfMemory;
 }
@@ -36,7 +29,7 @@ pub fn build(a: Allocator, inv: model.Invoice) Allocator.Error![]u8 {
 fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
     const cur = inv.currency.text;
     var issue_buf: [8]u8 = undefined;
-    const issue = inv.issue_date.compact(&issue_buf);
+    const issue = inv.issue_date.yyyymmdd(&issue_buf);
 
     try w.writeAll(
         \\<?xml version="1.0" encoding="UTF-8"?>
@@ -44,13 +37,12 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
         \\
     );
 
-    // --- Document context: declares the Factur-X profile ---
     try w.writeAll(
         \\  <rsm:ExchangedDocumentContext>
         \\    <ram:GuidelineSpecifiedDocumentContextParameter>
         \\      <ram:ID>
     );
-    try esc(w, guideline_basic);
+    try esc(w, guideline_id_factur_x_basic);
     try w.writeAll(
         \\</ram:ID>
         \\    </ram:GuidelineSpecifiedDocumentContextParameter>
@@ -58,7 +50,6 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
         \\
     );
 
-    // --- Document header ---
     try w.writeAll("  <rsm:ExchangedDocument>\n    <ram:ID>");
     try esc(w, inv.number);
     try w.writeAll("</ram:ID>\n    <ram:TypeCode>380</ram:TypeCode>\n");
@@ -72,7 +63,6 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
 
     try w.writeAll("  <rsm:SupplyChainTradeTransaction>\n");
 
-    // --- Line items ---
     for (inv.lines, 1..) |ln, line_id| {
         const line_net = try model.fixed2(a, ln.net);
         const unit_price = try model.fixed2(a, ln.unit_price);
@@ -92,7 +82,6 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
         try w.writeAll("      </ram:SpecifiedLineTradeSettlement>\n    </ram:IncludedSupplyChainTradeLineItem>\n");
     }
 
-    // --- Header trade agreement (parties) ---
     try w.writeAll("    <ram:ApplicableHeaderTradeAgreement>\n");
     if (inv.buyer_reference) |ref| {
         try w.writeAll("      <ram:BuyerReference>");
@@ -103,10 +92,8 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
     try writeParty(w, "BuyerTradeParty", inv.buyer);
     try w.writeAll("    </ram:ApplicableHeaderTradeAgreement>\n");
 
-    // --- Delivery (empty in BASIC when no explicit delivery date) ---
     try w.writeAll("    <ram:ApplicableHeaderTradeDelivery/>\n");
 
-    // --- Settlement: currency, VAT breakdown, payment terms, totals ---
     try w.writeAll("    <ram:ApplicableHeaderTradeSettlement>\n");
     try w.print("      <ram:InvoiceCurrencyCode>{s}</ram:InvoiceCurrencyCode>\n", .{cur});
 
@@ -126,7 +113,7 @@ fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
 
     if (inv.due_date) |due_date| {
         var due_buf: [8]u8 = undefined;
-        try w.print("      <ram:SpecifiedTradePaymentTerms>\n        <ram:DueDateDateTime>\n          <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n        </ram:DueDateDateTime>\n      </ram:SpecifiedTradePaymentTerms>\n", .{due_date.compact(&due_buf)});
+        try w.print("      <ram:SpecifiedTradePaymentTerms>\n        <ram:DueDateDateTime>\n          <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n        </ram:DueDateDateTime>\n      </ram:SpecifiedTradePaymentTerms>\n", .{due_date.yyyymmdd(&due_buf)});
     }
 
     const line_total = try model.fixed2(a, totals.line_total);

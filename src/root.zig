@@ -1,7 +1,3 @@
-//! zigferd: generate ZUGFeRD / Factur-X (BASIC profile) e-invoices.
-//!
-//! The public entry point is `generate`, which takes an invoice described as
-//! JSON and returns a single PDF with the Factur-X XML embedded.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -12,11 +8,7 @@ pub const pdf = @import("pdf.zig");
 pub const Invoice = model.Invoice;
 pub const Error = model.ParseError;
 
-/// Generate a ZUGFeRD/Factur-X PDF from an invoice JSON description.
-///
-/// The returned PDF bytes are owned by the caller and allocated with
-/// `gpa`. All intermediate scratch allocations use a private arena that is
-/// released before returning.
+/// Caller owns the returned PDF bytes.
 pub fn generate(gpa: Allocator, json: []const u8) (Error || Allocator.Error)![]u8 {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
@@ -29,7 +21,6 @@ pub fn generate(gpa: Allocator, json: []const u8) (Error || Allocator.Error)![]u
 }
 
 test {
-    // Pull in the unit tests of the submodules.
     std.testing.refAllDecls(@This());
     _ = model;
     _ = xml;
