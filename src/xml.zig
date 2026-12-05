@@ -1,167 +1,205 @@
+//! Generates a Factur-X / ZUGFeRD Cross Industry Invoice (CII) XML document
+//! at the BASIC profile level. This is the metadata that gets embedded into
+//! the PDF as `factur-x.xml`.
+//!
+//! Uses the `xml` library's streaming `Writer`, which tracks the open-element
+//! stack (so tags can never mismatch) and escapes all text/attribute values.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 const model = @import("model.zig");
-
-const Writer = std.Io.Writer;
+const xml = @import("xml");
 
 const guideline_id_factur_x_basic = "urn:cen.eu:en16931:2017#compliant#urn:factur-x.eu:1p0:basic";
 
-pub fn esc(w: *Writer, s: []const u8) Writer.Error!void {
-    for (s) |c| {
-        switch (c) {
-            '&' => try w.writeAll("&amp;"),
-            '<' => try w.writeAll("&lt;"),
-            '>' => try w.writeAll("&gt;"),
-            '"' => try w.writeAll("&quot;"),
-            '\'' => try w.writeAll("&apos;"),
-            else => try w.writeByte(c),
-        }
-    }
-}
+// CII namespace URIs.
+const ns_rsm = "urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100";
+const ns_ram = "urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100";
+const ns_qdt = "urn:un:unece:uncefact:data:standard:QualifiedDataType:100";
+const ns_udt = "urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100";
 
+const W = xml.Writer;
+
+/// Build the CII XML for `inv`. Returned bytes are allocated in `a`.
 pub fn build(a: Allocator, inv: model.Invoice) Allocator.Error![]u8 {
-    var aw = Writer.Allocating.init(a);
-    const w = &aw.writer;
-    buildInner(a, w, inv) catch return error.OutOfMemory;
+    var aw = std.Io.Writer.Allocating.init(a);
+    // We keep conventional rsm/ram/udt prefixes by driving the writer in
+    // non-namespace-aware mode and declaring the namespaces ourselves.
+    var w = W.init(a, &aw.writer, .{ .indent = "  ", .namespace_aware = false });
+    defer w.deinit();
+    buildInner(a, &w, inv) catch return error.OutOfMemory;
     return aw.toOwnedSlice() catch return error.OutOfMemory;
 }
 
-fn buildInner(a: Allocator, w: *Writer, inv: model.Invoice) !void {
+/// Write an element whose entire content is a single text value.
+fn leaf(w: *W, name: []const u8, value: []const u8) !void {
+    try w.elementStart(name);
+    try w.text(value);
+    try w.elementEnd();
+}
+
+/// Write the `<udt:DateTimeString format="102">YYYYMMDD</udt:DateTimeString>`.
+fn dateString(w: *W, date: model.Date) !void {
+    var buf: [8]u8 = undefined;
+    try w.elementStart("udt:DateTimeString");
+    try w.attribute("format", "102");
+    try w.text(date.yyyymmdd(&buf));
+    try w.elementEnd();
+}
+
+fn buildInner(a: Allocator, w: *W, inv: model.Invoice) !void {
     const cur = inv.currency.text;
-    var issue_buf: [8]u8 = undefined;
-    const issue = inv.issue_date.yyyymmdd(&issue_buf);
 
-    try w.writeAll(
-        \\<?xml version="1.0" encoding="UTF-8"?>
-        \\<rsm:CrossIndustryInvoice xmlns:rsm="urn:un:unece:uncefact:data:standard:CrossIndustryInvoice:100" xmlns:ram="urn:un:unece:uncefact:data:standard:ReusableAggregateBusinessInformationEntity:100" xmlns:qdt="urn:un:unece:uncefact:data:standard:QualifiedDataType:100" xmlns:udt="urn:un:unece:uncefact:data:standard:UnqualifiedDataType:100" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
-        \\
-    );
+    try w.xmlDeclaration("UTF-8", null);
 
-    try w.writeAll(
-        \\  <rsm:ExchangedDocumentContext>
-        \\    <ram:GuidelineSpecifiedDocumentContextParameter>
-        \\      <ram:ID>
-    );
-    try esc(w, guideline_id_factur_x_basic);
-    try w.writeAll(
-        \\</ram:ID>
-        \\    </ram:GuidelineSpecifiedDocumentContextParameter>
-        \\  </rsm:ExchangedDocumentContext>
-        \\
-    );
+    try w.elementStart("rsm:CrossIndustryInvoice");
+    try w.attribute("xmlns:rsm", ns_rsm);
+    try w.attribute("xmlns:ram", ns_ram);
+    try w.attribute("xmlns:qdt", ns_qdt);
+    try w.attribute("xmlns:udt", ns_udt);
 
-    try w.writeAll("  <rsm:ExchangedDocument>\n    <ram:ID>");
-    try esc(w, inv.number);
-    try w.writeAll("</ram:ID>\n    <ram:TypeCode>380</ram:TypeCode>\n");
-    try w.print("    <ram:IssueDateTime>\n      <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n    </ram:IssueDateTime>\n", .{issue});
+    // --- Document context: declares the Factur-X profile ---
+    try w.elementStart("rsm:ExchangedDocumentContext");
+    try w.elementStart("ram:GuidelineSpecifiedDocumentContextParameter");
+    try leaf(w, "ram:ID", guideline_id_factur_x_basic);
+    try w.elementEnd();
+    try w.elementEnd();
+
+    // --- Document header ---
+    try w.elementStart("rsm:ExchangedDocument");
+    try leaf(w, "ram:ID", inv.number);
+    try leaf(w, "ram:TypeCode", "380");
+    try w.elementStart("ram:IssueDateTime");
+    try dateString(w, inv.issue_date);
+    try w.elementEnd();
     if (inv.note) |note| {
-        try w.writeAll("    <ram:IncludedNote>\n      <ram:Content>");
-        try esc(w, note);
-        try w.writeAll("</ram:Content>\n    </ram:IncludedNote>\n");
+        try w.elementStart("ram:IncludedNote");
+        try leaf(w, "ram:Content", note);
+        try w.elementEnd();
     }
-    try w.writeAll("  </rsm:ExchangedDocument>\n");
+    try w.elementEnd();
 
-    try w.writeAll("  <rsm:SupplyChainTradeTransaction>\n");
+    try w.elementStart("rsm:SupplyChainTradeTransaction");
 
+    // --- Line items ---
     for (inv.lines, 1..) |ln, line_id| {
-        const line_net = try model.fixed2(a, ln.net);
-        const unit_price = try model.fixed2(a, ln.unit_price);
-        const qty = try model.fixed2(a, ln.quantity);
-        const rate = try model.fixed2(a, ln.rate);
+        try w.elementStart("ram:IncludedSupplyChainTradeLineItem");
 
-        try w.print("    <ram:IncludedSupplyChainTradeLineItem>\n", .{});
-        try w.print("      <ram:AssociatedDocumentLineDocument>\n        <ram:LineID>{d}</ram:LineID>\n      </ram:AssociatedDocumentLineDocument>\n", .{line_id});
-        try w.writeAll("      <ram:SpecifiedTradeProduct>\n        <ram:Name>");
-        try esc(w, ln.description);
-        try w.writeAll("</ram:Name>\n      </ram:SpecifiedTradeProduct>\n");
-        try w.print("      <ram:SpecifiedLineTradeAgreement>\n        <ram:NetPriceProductTradePrice>\n          <ram:ChargeAmount>{s}</ram:ChargeAmount>\n        </ram:NetPriceProductTradePrice>\n      </ram:SpecifiedLineTradeAgreement>\n", .{unit_price});
-        try w.print("      <ram:SpecifiedLineTradeDelivery>\n        <ram:BilledQuantity unitCode=\"{s}\">{s}</ram:BilledQuantity>\n      </ram:SpecifiedLineTradeDelivery>\n", .{ ln.unit.text, qty });
-        try w.writeAll("      <ram:SpecifiedLineTradeSettlement>\n");
-        try w.print("        <ram:ApplicableTradeTax>\n          <ram:TypeCode>VAT</ram:TypeCode>\n          <ram:CategoryCode>{s}</ram:CategoryCode>\n          <ram:RateApplicablePercent>{s}</ram:RateApplicablePercent>\n        </ram:ApplicableTradeTax>\n", .{ model.vatCategory(ln.rate), rate });
-        try w.print("        <ram:SpecifiedTradeSettlementLineMonetarySummation>\n          <ram:LineTotalAmount>{s}</ram:LineTotalAmount>\n        </ram:SpecifiedTradeSettlementLineMonetarySummation>\n", .{line_net});
-        try w.writeAll("      </ram:SpecifiedLineTradeSettlement>\n    </ram:IncludedSupplyChainTradeLineItem>\n");
+        try w.elementStart("ram:AssociatedDocumentLineDocument");
+        try leaf(w, "ram:LineID", try std.fmt.allocPrint(a, "{d}", .{line_id}));
+        try w.elementEnd();
+
+        try w.elementStart("ram:SpecifiedTradeProduct");
+        try leaf(w, "ram:Name", ln.description);
+        try w.elementEnd();
+
+        try w.elementStart("ram:SpecifiedLineTradeAgreement");
+        try w.elementStart("ram:NetPriceProductTradePrice");
+        try leaf(w, "ram:ChargeAmount", try model.fixed2(a, ln.unit_price));
+        try w.elementEnd();
+        try w.elementEnd();
+
+        try w.elementStart("ram:SpecifiedLineTradeDelivery");
+        try w.elementStart("ram:BilledQuantity");
+        try w.attribute("unitCode", ln.unit.text);
+        try w.text(try model.fixed2(a, ln.quantity));
+        try w.elementEnd();
+        try w.elementEnd();
+
+        try w.elementStart("ram:SpecifiedLineTradeSettlement");
+        try w.elementStart("ram:ApplicableTradeTax");
+        try leaf(w, "ram:TypeCode", "VAT");
+        try leaf(w, "ram:CategoryCode", model.vatCategory(ln.rate));
+        try leaf(w, "ram:RateApplicablePercent", try model.fixed2(a, ln.rate));
+        try w.elementEnd();
+        try w.elementStart("ram:SpecifiedTradeSettlementLineMonetarySummation");
+        try leaf(w, "ram:LineTotalAmount", try model.fixed2(a, ln.net));
+        try w.elementEnd();
+        try w.elementEnd();
+
+        try w.elementEnd(); // IncludedSupplyChainTradeLineItem
     }
 
-    try w.writeAll("    <ram:ApplicableHeaderTradeAgreement>\n");
-    if (inv.buyer_reference) |ref| {
-        try w.writeAll("      <ram:BuyerReference>");
-        try esc(w, ref);
-        try w.writeAll("</ram:BuyerReference>\n");
-    }
-    try writeParty(w, "SellerTradeParty", inv.seller);
-    try writeParty(w, "BuyerTradeParty", inv.buyer);
-    try w.writeAll("    </ram:ApplicableHeaderTradeAgreement>\n");
+    // --- Header trade agreement (parties) ---
+    try w.elementStart("ram:ApplicableHeaderTradeAgreement");
+    if (inv.buyer_reference) |ref| try leaf(w, "ram:BuyerReference", ref);
+    try writeParty(w, "ram:SellerTradeParty", inv.seller);
+    try writeParty(w, "ram:BuyerTradeParty", inv.buyer);
+    try w.elementEnd();
 
-    try w.writeAll("    <ram:ApplicableHeaderTradeDelivery/>\n");
+    // --- Delivery (empty in BASIC when no explicit delivery date) ---
+    try w.elementStart("ram:ApplicableHeaderTradeDelivery");
+    try w.elementEnd();
 
-    try w.writeAll("    <ram:ApplicableHeaderTradeSettlement>\n");
-    try w.print("      <ram:InvoiceCurrencyCode>{s}</ram:InvoiceCurrencyCode>\n", .{cur});
-
+    // --- Settlement: currency, VAT breakdown, payment terms, totals ---
     const totals = inv.totals;
+    try w.elementStart("ram:ApplicableHeaderTradeSettlement");
+    try leaf(w, "ram:InvoiceCurrencyCode", cur);
+
     for (totals.groups) |g| {
-        const basis = try model.fixed2(a, g.basis);
-        const tax = try model.fixed2(a, g.tax);
-        const rate = try model.fixed2(a, g.rate);
-        try w.writeAll("      <ram:ApplicableTradeTax>\n");
-        try w.print("        <ram:CalculatedAmount>{s}</ram:CalculatedAmount>\n", .{tax});
-        try w.writeAll("        <ram:TypeCode>VAT</ram:TypeCode>\n");
-        try w.print("        <ram:BasisAmount>{s}</ram:BasisAmount>\n", .{basis});
-        try w.print("        <ram:CategoryCode>{s}</ram:CategoryCode>\n", .{model.vatCategory(g.rate)});
-        try w.print("        <ram:RateApplicablePercent>{s}</ram:RateApplicablePercent>\n", .{rate});
-        try w.writeAll("      </ram:ApplicableTradeTax>\n");
+        try w.elementStart("ram:ApplicableTradeTax");
+        try leaf(w, "ram:CalculatedAmount", try model.fixed2(a, g.tax));
+        try leaf(w, "ram:TypeCode", "VAT");
+        try leaf(w, "ram:BasisAmount", try model.fixed2(a, g.basis));
+        try leaf(w, "ram:CategoryCode", model.vatCategory(g.rate));
+        try leaf(w, "ram:RateApplicablePercent", try model.fixed2(a, g.rate));
+        try w.elementEnd();
     }
 
     if (inv.due_date) |due_date| {
-        var due_buf: [8]u8 = undefined;
-        try w.print("      <ram:SpecifiedTradePaymentTerms>\n        <ram:DueDateDateTime>\n          <udt:DateTimeString format=\"102\">{s}</udt:DateTimeString>\n        </ram:DueDateDateTime>\n      </ram:SpecifiedTradePaymentTerms>\n", .{due_date.yyyymmdd(&due_buf)});
+        try w.elementStart("ram:SpecifiedTradePaymentTerms");
+        try w.elementStart("ram:DueDateDateTime");
+        try dateString(w, due_date);
+        try w.elementEnd();
+        try w.elementEnd();
     }
 
     const line_total = try model.fixed2(a, totals.line_total);
-    const tax_total = try model.fixed2(a, totals.tax_total);
+    try w.elementStart("ram:SpecifiedTradeSettlementHeaderMonetarySummation");
+    try leaf(w, "ram:LineTotalAmount", line_total);
+    try leaf(w, "ram:TaxBasisTotalAmount", line_total);
+    try w.elementStart("ram:TaxTotalAmount");
+    try w.attribute("currencyID", cur);
+    try w.text(try model.fixed2(a, totals.tax_total));
+    try w.elementEnd();
     const grand = try model.fixed2(a, totals.grand_total);
-    try w.writeAll("      <ram:SpecifiedTradeSettlementHeaderMonetarySummation>\n");
-    try w.print("        <ram:LineTotalAmount>{s}</ram:LineTotalAmount>\n", .{line_total});
-    try w.print("        <ram:TaxBasisTotalAmount>{s}</ram:TaxBasisTotalAmount>\n", .{line_total});
-    try w.print("        <ram:TaxTotalAmount currencyID=\"{s}\">{s}</ram:TaxTotalAmount>\n", .{ cur, tax_total });
-    try w.print("        <ram:GrandTotalAmount>{s}</ram:GrandTotalAmount>\n", .{grand});
-    try w.print("        <ram:DuePayableAmount>{s}</ram:DuePayableAmount>\n", .{grand});
-    try w.writeAll("      </ram:SpecifiedTradeSettlementHeaderMonetarySummation>\n");
-    try w.writeAll("    </ram:ApplicableHeaderTradeSettlement>\n");
+    try leaf(w, "ram:GrandTotalAmount", grand);
+    try leaf(w, "ram:DuePayableAmount", grand);
+    try w.elementEnd();
 
-    try w.writeAll("  </rsm:SupplyChainTradeTransaction>\n");
-    try w.writeAll("</rsm:CrossIndustryInvoice>\n");
+    try w.elementEnd(); // ApplicableHeaderTradeSettlement
+    try w.elementEnd(); // SupplyChainTradeTransaction
+    try w.elementEnd(); // CrossIndustryInvoice
+    try w.eof();
 }
 
-fn optElem(w: *Writer, tag: []const u8, value: ?[]const u8) !void {
-    const v = value orelse return;
-    try w.print("          <ram:{s}>", .{tag});
-    try esc(w, v);
-    try w.print("</ram:{s}>\n", .{tag});
-}
-
-fn writeParty(w: *Writer, tag: []const u8, p: model.Party) !void {
-    try w.print("      <ram:{s}>\n        <ram:Name>", .{tag});
-    try esc(w, p.name);
-    try w.writeAll("</ram:Name>\n");
+fn writeParty(w: *W, tag: []const u8, p: model.Party) !void {
+    try w.elementStart(tag);
+    try leaf(w, "ram:Name", p.name);
     if (p.street != null or p.zip != null or p.city != null or p.country != null) {
-        try w.writeAll("        <ram:PostalTradeAddress>\n");
-        try optElem(w, "PostcodeCode", p.zip);
-        try optElem(w, "LineOne", p.street);
-        try optElem(w, "CityName", p.city);
-        if (p.country) |c| try w.print("          <ram:CountryID>{s}</ram:CountryID>\n", .{c.text});
-        try w.writeAll("        </ram:PostalTradeAddress>\n");
+        try w.elementStart("ram:PostalTradeAddress");
+        if (p.zip) |zip| try leaf(w, "ram:PostcodeCode", zip);
+        if (p.street) |street| try leaf(w, "ram:LineOne", street);
+        if (p.city) |city| try leaf(w, "ram:CityName", city);
+        if (p.country) |country| try leaf(w, "ram:CountryID", country.text);
+        try w.elementEnd();
     }
     if (p.email) |email| {
-        try w.writeAll("        <ram:URIUniversalCommunication>\n          <ram:URIID schemeID=\"EM\">");
-        try esc(w, email);
-        try w.writeAll("</ram:URIID>\n        </ram:URIUniversalCommunication>\n");
+        try w.elementStart("ram:URIUniversalCommunication");
+        try w.elementStart("ram:URIID");
+        try w.attribute("schemeID", "EM");
+        try w.text(email);
+        try w.elementEnd();
+        try w.elementEnd();
     }
     if (p.vat_id) |vat_id| {
-        try w.writeAll("        <ram:SpecifiedTaxRegistration>\n          <ram:ID schemeID=\"VA\">");
-        try esc(w, vat_id);
-        try w.writeAll("</ram:ID>\n        </ram:SpecifiedTaxRegistration>\n");
+        try w.elementStart("ram:SpecifiedTaxRegistration");
+        try w.elementStart("ram:ID");
+        try w.attribute("schemeID", "VA");
+        try w.text(vat_id);
+        try w.elementEnd();
+        try w.elementEnd();
     }
-    try w.print("      </ram:{s}>\n", .{tag});
+    try w.elementEnd();
 }
 
 test "xml builds and contains key fields" {
@@ -169,12 +207,25 @@ test "xml builds and contains key fields" {
     defer arena.deinit();
     const a = arena.allocator();
     const inv = try model.parse(a, model.example_json);
-    const xml = try build(a, inv);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "urn:factur-x.eu:1p0:basic") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:ID>RE-2024-001</ram:ID>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "format=\"102\">20240601<") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "format=\"102\">20240630<") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:BilledQuantity unitCode=\"C62\">1.00</ram:BilledQuantity>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:CountryID>DE</ram:CountryID>") != null);
-    try std.testing.expect(std.mem.indexOf(u8, xml, "<ram:GrandTotalAmount>1801.59</ram:GrandTotalAmount>") != null);
+    const out = try build(a, inv);
+    try std.testing.expect(std.mem.indexOf(u8, out, "urn:factur-x.eu:1p0:basic") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<ram:ID>RE-2024-001</ram:ID>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "format=\"102\">20240601<") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "format=\"102\">20240630<") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<ram:BilledQuantity unitCode=\"C62\">1.00</ram:BilledQuantity>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<ram:CountryID>DE</ram:CountryID>") != null);
+    try std.testing.expect(std.mem.indexOf(u8, out, "<ram:GrandTotalAmount>1801.59</ram:GrandTotalAmount>") != null);
+}
+
+test "xml escapes special characters in text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inv = try model.parse(a,
+        \\{ "invoiceNumber": "A&B<1>", "issueDate": "2024-06-01",
+        \\  "seller": {"name":"S"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    const out = try build(a, inv);
+    try std.testing.expect(std.mem.indexOf(u8, out, "A&amp;B&lt;1>") != null);
 }
