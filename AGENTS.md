@@ -78,7 +78,8 @@ files, a `tasks/` folder, or a forge's issue tracker.
    the plan lives in these issues.
 3. **Work:** move `workflow` along (backlog → ready → in-progress →
    review) and record decisions and progress with `comment_issue`.
-4. **Commit:** commit messages name the issue by its short ID.
+4. **Commit:** subject `<area>: <what changed> (<issue short ID>)`, e.g.
+   `TUI: pasting into the file name prompt (6db002b)`; the body says why. No `Co-Authored-By` trailer.
 5. **Close:** once the work is committed and verified, `set_issue_state`
    with reason `completed` and `fixed_by` set to the commit.
 
