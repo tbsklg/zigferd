@@ -114,8 +114,9 @@ F1 shows all keys. The essentials:
 
 Problems are shown for the fields you have left and, after Ctrl-P or F8,
 for all of them; F8 jumps to the next one. The status line explains the
-focused field (with its EN 16931 term), line amounts appear as soon as a
-line is complete, and totals once the invoice is.
+focused field (with its EN 16931 term). A line's net appears as soon as
+quantity and unit price are entered; net, VAT and gross totals are always
+shown, dimmed while the invoice is incomplete.
 
 Master data lives in `$XDG_CONFIG_HOME/zigferd/profile.json` (default
 `~/.config/…`): writing a PDF records its invoice number and buyer (and the
@@ -171,8 +172,9 @@ defer gpa.free(pdf);
 format below; `zigferd.generate(gpa, json, &diag)` goes from JSON to PDF in
 one call. `parse` stops at the first error; `zigferd.check(a, draft)` lists
 every problem (`Problem`: error and item index) for forms that mark all bad
-fields at once, and `zigferd.parseItem` parses a single line item, e.g. to
-show its net amount before the rest of the invoice is complete. The library does no I/O and builds for any target, including
+fields at once, and `zigferd.parseItem` parses a single line item. For showing amounts
+while a form is incomplete, `itemNet` gives a line's net from quantity and
+unit price, and `itemTotals` the totals of the lines entered so far. The library does no I/O and builds for any target, including
 `wasm32-freestanding`.
 
 ### From C and other languages

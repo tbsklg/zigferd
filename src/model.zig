@@ -362,6 +362,35 @@ fn parseWith(a: Allocator, raw: Draft, c: *Collector) ParseError!?Invoice {
     };
 }
 
+/// A line's net amount from quantity and unit price alone, rounded like
+/// `parse`: for showing it while the rest of the line is incomplete.
+pub fn itemNet(raw: DraftItem) ParseError!Cents {
+    return lineNet(try parseQuantity(raw.quantity), try parseUnitPrice(raw.unitPrice));
+}
+
+/// Totals of an incomplete draft, grouped and rounded like `parse`: items
+/// without a valid net count as nothing, items without a valid VAT rate
+/// count with their net but no VAT. Equals `Invoice.totals` once the draft
+/// parses.
+pub fn itemTotals(a: Allocator, items: []const DraftItem) Allocator.Error!Totals {
+    var amounts: std.ArrayList(Amount) = .empty;
+    var unrated: Cents = 0;
+    for (items) |item| {
+        const net = itemNet(item) catch continue;
+        const rate = parseTaxRate(item.taxRate) catch {
+            unrated += net;
+            continue;
+        };
+        try amounts.append(a, .{ .net = net, .rate = rate });
+    }
+    var t = try computeTotals(a, amounts.items);
+    t.line_total += unrated;
+    t.grand_total += unrated;
+    return t;
+}
+
+const Amount = struct { net: Cents, rate: BasisPoints };
+
 /// The due date `parse` would compute from these two fields, for showing it
 /// while the form is incomplete; null if there is none or either is invalid.
 pub fn resolveDueDate(issue_date: []const u8, due_date: []const u8) ?Date {
@@ -485,7 +514,8 @@ fn lineNet(quantity: Hundredths, unit_price: Cents) ParseError!Cents {
     return @intCast(net);
 }
 
-fn computeTotals(a: Allocator, lines: []const Line) Allocator.Error!Totals {
+/// `lines`: anything with `net` and `rate`, i.e. `Line` or `Amount`.
+fn computeTotals(a: Allocator, lines: anytype) Allocator.Error!Totals {
     var groups: std.ArrayList(TaxGroup) = .empty;
     var line_total: Cents = 0;
     for (lines) |ln| {
@@ -792,6 +822,28 @@ test "check lists every problem, with the item it belongs to" {
         .seller = .{ .name = "S" },
         .buyer = .{ .name = "B" },
     }));
+}
+
+test "amounts of an incomplete draft" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    try std.testing.expectEqual(@as(Cents, 1004), try itemNet(.{ .quantity = 2, .unitPrice = 5.02 }));
+    try std.testing.expectError(error.MissingUnitPrice, itemNet(.{ .quantity = 2 }));
+    try std.testing.expectError(error.InvalidUnitPrice, itemNet(.{ .quantity = 2, .unitPrice = -1 }));
+
+    const draft = try decodeJson(a, example_json);
+    try std.testing.expectEqualDeep((try parse(a, draft, null)).totals, try itemTotals(a, draft.items));
+
+    const t = try itemTotals(a, &.{
+        .{ .quantity = 10, .unitPrice = 100, .taxRate = 19 },
+        .{ .quantity = 1, .unitPrice = 50 },
+        .{ .quantity = 1, .unitPrice = 15.5, .taxRate = 7 },
+    });
+    try std.testing.expectEqual(@as(Cents, 106550), t.line_total);
+    try std.testing.expectEqual(@as(Cents, 19109), t.tax_total);
+    try std.testing.expectEqual(@as(Cents, 125659), t.grand_total);
+    try std.testing.expectEqual(@as(usize, 2), t.groups.len);
 }
 
 test "parseItem parses one line on its own" {

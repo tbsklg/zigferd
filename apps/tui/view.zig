@@ -205,9 +205,11 @@ fn aside(e: *Editor, a: Allocator, pos: Pos, chk: Check) Allocator.Error![]const
 fn totals(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
     var b1: [32]u8 = undefined;
     var b2: [32]u8 = undefined;
-    const inv = chk.invoice orelse {
-        var sum: zigferd.Cents = 0;
-        for (chk.nets) |n| sum += n orelse 0;
+    const t = chk.totals;
+    const amounts = try text.print(a, e.lang, text.totals, .{ try a.dupe(u8, e.formatAmount(&b1, t.line_total, 2)), e.formatAmount(&b2, t.tax_total, 2) });
+    const gross = try text.print(a, e.lang, text.gross, .{ e.formatAmount(&b1, t.grand_total, 2), chk.currency });
+    if (chk.invoice == null) {
+        // Provisional: dimmed, and no VAT breakdown, to leave room for the count.
         var shown: usize = 0;
         for (chk.problems) |p| shown += @intFromBool(e.isShown(p));
         const count = if (shown > 0)
@@ -215,20 +217,20 @@ fn totals(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
         else
             try text.print(a, e.lang, text.problems_hidden, .{chk.problems.len});
         return richText(a, &.{
-            .{ .text = try text.print(a, e.lang, text.net_so_far, .{e.formatAmount(&b1, sum, 2)}), .style = .{ .fg = color.hint } },
+            .{ .text = amounts, .style = .{ .fg = color.hint } },
+            .{ .text = gross, .style = .{ .fg = color.hint, .bold = true } },
             .{ .text = count, .style = .{ .fg = if (shown > 0) color.red else color.hint } },
         });
-    };
-    const t = inv.totals;
+    }
     var vat: std.ArrayList(u8) = .empty;
     for (t.groups, 0..) |g, i| {
         try vat.print(a, "{s}{s}%: {s}", .{ if (i == 0) " (" else ", ", e.formatAmount(&b1, g.rate, 0), e.formatAmount(&b2, g.tax, 2) });
     }
     if (t.groups.len > 0) try vat.append(a, ')');
     return richText(a, &.{
-        .{ .text = try text.print(a, e.lang, text.totals, .{ try a.dupe(u8, e.formatAmount(&b1, t.line_total, 2)), e.formatAmount(&b2, t.tax_total, 2) }) },
+        .{ .text = amounts },
         .{ .text = vat.items, .style = .{ .fg = color.hint } },
-        .{ .text = try text.print(a, e.lang, text.total, .{ e.formatAmount(&b1, t.grand_total, 2), inv.currency.text }), .style = .{ .bold = true } },
+        .{ .text = gross, .style = .{ .bold = true } },
     });
 }
 
@@ -425,7 +427,7 @@ test "draws in 80 columns, with hints, totals and a key bar that fits" {
     try std.testing.expect(screenHas(rows, "Rechnungsnummer"));
     try std.testing.expect(screenHas(rows, "→ Mo 01.07.2024"));
     try std.testing.expect(screenHas(rows, "1000,00"));
-    try std.testing.expect(screenHas(rows, "Gesamt 1801,59 EUR"));
+    try std.testing.expect(screenHas(rows, "Brutto 1801,59 EUR"));
     try std.testing.expect(screenHas(rows, "HUR = Stunde"));
     try std.testing.expect(screenHas(rows, "F1 Hilfe"));
     try std.testing.expect(screenHas(rows, "^C Ende"));

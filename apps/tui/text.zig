@@ -45,10 +45,9 @@ pub const weekdays = [7]Text{
 };
 
 pub const totals: Text = .{ .en = " Net {s}  ·  VAT {s}", .de = " Netto {s}  ·  USt {s}" };
-pub const total: Text = .{ .en = "  ·  Total {s} {s}", .de = "  ·  Gesamt {s} {s}" };
-pub const net_so_far: Text = .{ .en = " Net so far {s}", .de = " Netto bisher {s}" };
-pub const problems_shown: Text = .{ .en = "  ·  ✗ {d} to fix (F8 next)", .de = "  ·  ✗ {d} zu korrigieren (F8 nächster)" };
-pub const problems_hidden: Text = .{ .en = "  ·  {d} to fill in", .de = "  ·  {d} noch auszufüllen" };
+pub const gross: Text = .{ .en = "  ·  Gross {s} {s}", .de = "  ·  Brutto {s} {s}" };
+pub const problems_shown: Text = .{ .en = "  ·  ✗ {d} to fix (F8)", .de = "  ·  ✗ {d} zu korrigieren (F8)" };
+pub const problems_hidden: Text = .{ .en = "  ·  so far, {d} to fill in", .de = "  ·  vorläufig, {d} offen" };
 pub const item_n: Text = .{ .en = "Item {d}: ", .de = "Position {d}: " };
 
 pub const prompt_save_pdf: Text = .{ .en = " Write PDF as: ", .de = " PDF speichern als: " };

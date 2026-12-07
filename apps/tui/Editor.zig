@@ -369,8 +369,12 @@ pub const Check = struct {
     invoice: ?zigferd.Invoice,
     /// In form order; problems not about one field come last.
     problems: []const Problem,
-    /// Net amount of each line item that is complete on its own.
+    /// Net amount of each line item whose quantity and unit price are valid.
     nets: []const ?zigferd.Cents,
+    /// Over the lines whose amounts are known; the invoice's once complete.
+    totals: zigferd.Totals,
+    /// The currency as it will be on the invoice.
+    currency: []const u8,
 };
 
 pub fn check(self: *const Editor, a: Allocator) Allocator.Error!Check {
@@ -391,16 +395,20 @@ pub fn check(self: *const Editor, a: Allocator) Allocator.Error!Check {
 
     const nets = try a.alloc(?zigferd.Cents, d.items.len);
     for (d.items, nets) |item, *n| {
-        n.* = if (zigferd.parseItem(a, item)) |ln| ln.net else |e| switch (e) {
-            error.OutOfMemory => return error.OutOfMemory,
-            else => null,
-        };
+        n.* = zigferd.itemNet(item) catch null;
     }
     const invoice: ?zigferd.Invoice = if (problems.items.len > 0) null else zigferd.parse(a, d, null) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         else => null,
     };
-    return .{ .invoice = invoice, .problems = problems.items, .nets = nets };
+    const currency = trim(d.currency);
+    return .{
+        .invoice = invoice,
+        .problems = problems.items,
+        .nets = nets,
+        .totals = if (invoice) |inv| inv.totals else try zigferd.itemTotals(a, d.items),
+        .currency = if (currency.len == 0) "EUR" else try std.ascii.allocUpperString(a, currency),
+    };
 }
 
 fn containsPos(list: []const Pos, pos: Pos) bool {
@@ -1179,6 +1187,7 @@ test "every problem points at its field" {
         try std.testing.expectEqual(e[0], p.at.?);
         try std.testing.expectEqualStrings(e[1], p.msg);
     }
+    // Quantity is not a number, so the first line has no net yet.
     try std.testing.expectEqual(@as(?zigferd.Cents, null), chk.nets[0]);
 
     try h.editor.setFocus(&h.ctx, .{ .row = 0 });
@@ -1196,9 +1205,15 @@ test "line nets are known before the invoice is complete" {
     defer h.deinit();
     try loadValid(&h, a);
     h.editor.buyer[0].clearRetainingCapacity();
+    // Neither a description nor a VAT rate is needed for a line's net.
+    try setText(&h.editor.items.items[1].fields[@backingInt(I.description)], "");
+    try setText(&h.editor.items.items[1].fields[@backingInt(I.tax_rate)], "");
     const chk = try h.editor.check(a);
     try std.testing.expect(chk.invoice == null);
     try std.testing.expectEqual(@as(?zigferd.Cents, 200), chk.nets[1]);
+    // The line without a VAT rate counts with its net only.
+    try std.testing.expectEqual(@as(zigferd.Cents, 300), chk.totals.line_total);
+    try std.testing.expectEqual(@as(zigferd.Cents, 319), chk.totals.grand_total);
 }
 
 test "items can be added, deleted, restored, moved and duplicated" {
