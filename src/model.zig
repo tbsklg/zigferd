@@ -19,6 +19,68 @@ pub const Date = struct {
         return .{ .year = @intCast(y), .month = @intCast(m), .day = @intCast(d) };
     }
 
+    /// A date as people type it: `2024-12-31`, `31.12.2024`, `31.12.24` or
+    /// `1.6.2024`. Two-digit years are 2000-2099.
+    pub fn parseInput(s: []const u8) ?Date {
+        if (parseIso8601(s)) |d| return d;
+        var it = std.mem.splitScalar(u8, s, '.');
+        const d_text = it.next() orelse return null;
+        const m_text = it.next() orelse return null;
+        const y_text = it.next() orelse return null;
+        if (it.next() != null) return null;
+        if (d_text.len < 1 or d_text.len > 2 or m_text.len < 1 or m_text.len > 2) return null;
+        if (y_text.len != 2 and y_text.len != 4) return null;
+        const d = digits(d_text) orelse return null;
+        const m = digits(m_text) orelse return null;
+        var y = digits(y_text) orelse return null;
+        if (y_text.len == 2) y += 2000;
+        if (y < 1000 or m < 1 or m > 12 or d < 1 or d > daysInMonth(y, m)) return null;
+        return .{ .year = @intCast(y), .month = @intCast(m), .day = @intCast(d) };
+    }
+
+    /// Days since 1970-01-01 (negative before), for date arithmetic.
+    pub fn toEpochDays(self: Date) i32 {
+        // Howard Hinnant's days_from_civil.
+        const y: i32 = @as(i32, self.year) - @intFromBool(self.month <= 2);
+        const era = @divFloor(y, 400);
+        const yoe = y - era * 400;
+        const mp: i32 = @mod(@as(i32, self.month) + 9, 12);
+        const doy = @divFloor(153 * mp + 2, 5) + @as(i32, self.day) - 1;
+        const doe = yoe * 365 + @divFloor(yoe, 4) - @divFloor(yoe, 100) + doy;
+        return era * 146097 + doe - 719468;
+    }
+
+    /// Null outside the years 1000-9999 that `Date` can represent.
+    pub fn fromEpochDays(days: i32) ?Date {
+        // Well outside years 1000-9999; keeps the arithmetic below from overflowing.
+        if (days < -400_000 or days > 3_000_000) return null;
+        const z = days + 719468;
+        const era = @divFloor(z, 146097);
+        const doe = z - era * 146097;
+        const yoe = @divFloor(doe - @divFloor(doe, 1460) + @divFloor(doe, 36524) - @divFloor(doe, 146096), 365);
+        const doy = doe - (365 * yoe + @divFloor(yoe, 4) - @divFloor(yoe, 100));
+        const mp = @divFloor(5 * doy + 2, 153);
+        const d = doy - @divFloor(153 * mp + 2, 5) + 1;
+        const m = if (mp < 10) mp + 3 else mp - 9;
+        const y = yoe + era * 400 + @intFromBool(m <= 2);
+        if (y < 1000 or y > 9999) return null;
+        return .{ .year = @intCast(y), .month = @intCast(m), .day = @intCast(d) };
+    }
+
+    pub fn addDays(self: Date, n: i32) ?Date {
+        return fromEpochDays(self.toEpochDays() +| n);
+    }
+
+    /// `31.12.2024`, the German way of writing a date.
+    pub fn ddmmyyyy(self: Date, buf: *[10]u8) []const u8 {
+        putDigits(buf[0..2], self.day);
+        buf[2] = '.';
+        putDigits(buf[3..5], self.month);
+        buf[5] = '.';
+        putDigits(buf[6..10], self.year);
+        return buf;
+    }
+
     pub fn yyyymmdd(self: Date, buf: *[8]u8) []const u8 {
         putDigits(buf[0..4], self.year);
         putDigits(buf[4..6], self.month);
@@ -188,6 +250,7 @@ pub const ParseError = error{
 const default_currency = "EUR";
 const default_unit = "C62";
 const max_lines = 1000;
+const max_payment_days = 3650;
 const max_quantity = 1e9;
 const max_unit_price = 1e9;
 const max_line_cents = std.math.maxInt(Cents) / (max_lines * 2);
@@ -265,7 +328,7 @@ const Collector = struct {
 fn parseWith(a: Allocator, raw: Draft, c: *Collector) ParseError!?Invoice {
     const number = try c.take([]const u8, requiredText(raw.invoiceNumber, error.MissingInvoiceNumber));
     const issue_date = try c.take(Date, parseIssueDate(raw.issueDate));
-    const due_date = try c.take(?Date, parseDueDate(raw.dueDate));
+    const due_date = try c.take(?Date, parseDueDate(raw.dueDate, issue_date));
     const currency = try c.take([]const u8, parseCurrency(a, raw.currency));
     const seller = try parseParty(c, raw.seller, error.MissingSellerName, error.InvalidSellerCountry);
     const buyer = try parseParty(c, raw.buyer, error.MissingBuyerName, error.InvalidBuyerCountry);
@@ -300,12 +363,17 @@ fn itemCount(n: usize) ParseError!void {
 
 fn parseIssueDate(s: []const u8) ParseError!Date {
     const t = try requiredText(s, error.MissingIssueDate);
-    return Date.parseIso8601(t) orelse error.InvalidIssueDate;
+    return Date.parseInput(t) orelse error.InvalidIssueDate;
 }
 
-fn parseDueDate(s: []const u8) ParseError!?Date {
+/// Also `+N`: N days after the issue date, as payment terms are usually given.
+/// Null without a due date, or while the issue date is invalid.
+fn parseDueDate(s: []const u8, issue: ?Date) ParseError!?Date {
     const t = optionalText(s) orelse return null;
-    return Date.parseIso8601(t) orelse error.InvalidDueDate;
+    if (t[0] != '+') return Date.parseInput(t) orelse error.InvalidDueDate;
+    const n = std.fmt.parseUnsigned(u16, t[1..], 10) catch return error.InvalidDueDate;
+    if (n > max_payment_days) return error.InvalidDueDate;
+    return (issue orelse return null).addDays(n) orelse error.InvalidDueDate;
 }
 
 fn parseCurrency(a: Allocator, s: []const u8) ParseError![]const u8 {
@@ -319,8 +387,8 @@ pub fn message(e: ParseError) [:0]const u8 {
         error.InvalidJson => "The input is not valid invoice JSON.",
         error.MissingInvoiceNumber => "Invoice number is required.",
         error.MissingIssueDate => "Issue date is required.",
-        error.InvalidIssueDate => "Issue date must be an existing date as YYYY-MM-DD.",
-        error.InvalidDueDate => "Due date must be an existing date as YYYY-MM-DD.",
+        error.InvalidIssueDate => "Issue date must be an existing date, e.g. 31.12.2024 or 2024-12-31.",
+        error.InvalidDueDate => "Due date must be an existing date, or +14 for 14 days after the issue date.",
         error.InvalidCurrency => "Currency must be a 3-letter ISO 4217 code, e.g. EUR.",
         error.MissingSellerName => "Seller name is required.",
         error.MissingBuyerName => "Buyer name is required.",
@@ -588,7 +656,7 @@ test "parse rejects line items with missing numbers" {
 
 test "parse rejects malformed dates and codes" {
     try expectParseError(error.InvalidIssueDate,
-        \\{ "invoiceNumber": "1", "issueDate": "1.6.24", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+        \\{ "invoiceNumber": "1", "issueDate": "1.6.124", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
     );
     try expectParseError(error.InvalidIssueDate,
         \\{ "invoiceNumber": "1", "issueDate": "2023-02-29", "seller": {"name":"a"}, "buyer": {"name":"b"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
@@ -719,4 +787,52 @@ test "parseItem parses one line on its own" {
     const line = try parseItem(arena.allocator(), .{ .description = "x", .quantity = 3, .unitPrice = 1.5, .taxRate = 19 });
     try std.testing.expectEqual(@as(Cents, 450), line.net);
     try std.testing.expectError(error.MissingQuantity, parseItem(arena.allocator(), .{ .description = "x", .unitPrice = 1, .taxRate = 0 }));
+}
+
+test "dates as people type them" {
+    const d: Date = .{ .year = 2024, .month = 6, .day = 1 };
+    try std.testing.expectEqual(d, Date.parseInput("2024-06-01").?);
+    try std.testing.expectEqual(d, Date.parseInput("01.06.2024").?);
+    try std.testing.expectEqual(d, Date.parseInput("1.6.2024").?);
+    try std.testing.expectEqual(d, Date.parseInput("1.6.24").?);
+    for ([_][]const u8{ "1.6.", "1.6", "31.6.2024", "29.2.23", "1.6.2024.", "1..2024", "001.6.2024", "a.6.2024", "1.6.202" }) |bad| {
+        try std.testing.expect(Date.parseInput(bad) == null);
+    }
+    var buf: [10]u8 = undefined;
+    try std.testing.expectEqualStrings("01.06.2024", d.ddmmyyyy(&buf));
+}
+
+test "date arithmetic" {
+    const d: Date = .{ .year = 2026, .month = 12, .day = 5 };
+    try std.testing.expectEqual(@as(i32, 0), (Date{ .year = 1970, .month = 1, .day = 1 }).toEpochDays());
+    try std.testing.expectEqual(Date{ .year = 2027, .month = 1, .day = 4 }, d.addDays(30).?);
+    try std.testing.expectEqual(Date{ .year = 2024, .month = 2, .day = 29 }, (Date{ .year = 2024, .month = 3, .day = 1 }).addDays(-1).?);
+    try std.testing.expect((Date{ .year = 9999, .month = 12, .day = 31 }).addDays(1) == null);
+    try std.testing.expect(d.addDays(std.math.maxInt(i32)) == null);
+    try std.testing.expect(d.addDays(std.math.minInt(i32)) == null);
+    var day: i32 = -400_000;
+    while (day < 3_000_000) : (day += 997) {
+        const x = Date.fromEpochDays(day) orelse continue;
+        try std.testing.expectEqual(day, x.toEpochDays());
+    }
+}
+
+test "due date relative to the issue date" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const inv = try parseJson(arena.allocator(),
+        \\{ "invoiceNumber": "1", "issueDate": "5.12.2026", "dueDate": "+30", "seller": {"name":"S"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    , null);
+    try std.testing.expectEqual(Date{ .year = 2026, .month = 12, .day = 5 }, inv.issue_date);
+    try std.testing.expectEqual(Date{ .year = 2027, .month = 1, .day = 4 }, inv.due_date.?);
+    for ([_][]const u8{ "+", "+x", "+-3", "+3651", "+ 3" }) |bad| {
+        var buf: [256]u8 = undefined;
+        try expectParseError(error.InvalidDueDate, try std.fmt.bufPrint(&buf,
+            \\{{ "invoiceNumber": "1", "issueDate": "2024-01-01", "dueDate": "{s}", "seller": {{"name":"S"}}, "buyer": {{"name":"B"}}, "items": [{{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}}] }}
+        , .{bad}));
+    }
+    // An invalid issue date is reported once, not again for the due date.
+    const problems = try check(arena.allocator(), .{ .invoiceNumber = "1", .issueDate = "x", .dueDate = "+14", .seller = .{ .name = "S" }, .buyer = .{ .name = "B" }, .items = &.{.{ .description = "x", .quantity = 1, .unitPrice = 1, .taxRate = 0 }} });
+    try std.testing.expectEqualSlices(Problem, &.{.{ .err = error.InvalidIssueDate }}, problems);
 }

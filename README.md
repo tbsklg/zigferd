@@ -195,7 +195,8 @@ item are required; every item needs `description`, `quantity`, `unitPrice` and
 `taxRate` (there is no default rate). Empty strings count as absent. This is
 also the shape of `zigferd.Draft`.
 
-- Dates are `YYYY-MM-DD` and must exist.
+- Dates are `YYYY-MM-DD`, `DD.MM.YYYY` or `D.M.YY` and must exist. `dueDate`
+  may also be `+N`: N days after `issueDate` (payment terms).
 - `currency` is a 3-letter ISO 4217 code (default `EUR`), `country` a 2-letter
   ISO 3166 code.
 - `unit` is a UN/ECE Rec 20 code (default `C62` = piece; `HUR` = hour,
