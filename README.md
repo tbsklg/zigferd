@@ -26,6 +26,9 @@ front ends over it.
 
 - `src/root.zig`: the public Zig API (`Draft`, `parse`, `Invoice`,
   `renderPdf`, `renderXml`, `generate`, `message`, …).
+- `src/catalog.zig`: what front ends show around the fields, in English
+  and German: labels, EN 16931 terms, help texts, which fields §14 UStG
+  expects, common units and VAT rates, error messages, number formatting.
 - `src/model.zig`: invoice data model, `Draft` → `Invoice` parsing, VAT
   grouping and totals (all amounts in integer cents to avoid float rounding
   surprises).

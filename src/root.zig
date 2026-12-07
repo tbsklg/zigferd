@@ -13,6 +13,11 @@ const model = @import("model.zig");
 const xml = @import("xml.zig");
 const pdf = @import("pdf.zig");
 
+/// Labels, help texts, code lists, messages and number formatting for front
+/// ends, in English and German.
+pub const catalog = @import("catalog.zig");
+pub const Lang = catalog.Lang;
+
 pub const Draft = model.Draft;
 pub const DraftParty = model.DraftParty;
 pub const DraftItem = model.DraftItem;
@@ -68,6 +73,7 @@ pub fn generate(gpa: Allocator, json: []const u8, diag: ?*Diagnostic) ParseError
 test {
     std.testing.refAllDecls(@This());
     _ = model;
+    _ = catalog;
     _ = xml;
     _ = pdf;
     _ = @import("pdf_builder.zig");
