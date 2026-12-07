@@ -81,6 +81,9 @@ pub const no_problems: Text = .{ .en = "Nothing to fix.", .de = "Nichts zu korri
 pub const due_in: Text = .{ .en = "→ {s} {s}", .de = "→ {s} {s}" };
 pub const customers_known: Text = .{ .en = "{d} saved: Ctrl-Space", .de = "{d} gespeichert: Strg-Leer" };
 
+pub const drafts_title: Text = .{ .en = " Drafts here (↑↓ Tab: pick · Enter, click: open · Esc: cancel)", .de = " Entwürfe hier (↑↓ Tab: wählen · Enter, Klick: öffnen · Esc: Abbruch)" };
+pub const drafts_none: Text = .{ .en = " No .json drafts in this folder; type a path.", .de = " Keine .json-Entwürfe in diesem Ordner; Pfad eingeben." };
+pub const drafts_no_match: Text = .{ .en = " No draft in this folder starts with that.", .de = " Kein Entwurf in diesem Ordner beginnt so." };
 pub const help_title: Text = .{ .en = " Keys (any key closes)", .de = " Tasten (beliebige Taste schließt)" };
 
 /// Key and what it does, for the help screen and the key bar.

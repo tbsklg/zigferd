@@ -49,7 +49,12 @@ pub fn draw(e: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     if (e.dirty) try title.appendSlice(a, " *");
 
     const bars: vaxis.Style = .{ .reverse = true };
-    const body = if (e.help_open) try help(e, a) else e.list.widget();
+    const body = if (e.help_open)
+        try help(e, a)
+    else if (e.prompt == .open)
+        try draftList(e, a, max.height - 4)
+    else
+        e.list.widget();
     const rows = [_]struct { widget: vxfw.Widget, row: u16, height: u16 }{
         .{ .widget = try label(a, title.items, bars), .row = 0, .height = 1 },
         .{ .widget = body, .row = 1, .height = max.height - 4 },
@@ -159,7 +164,7 @@ fn cell(e: *Editor, a: Allocator, pos: Pos, chk: Check, in_table: bool) Allocato
         break :blk try aligned(a, shown, .{ .bg = style.bg, .fg = if (bad) color.red else color.hint }, if (in_table and e.numberStyle(kind) != null) .right else .left);
     };
     const c = try a.create(Clickable);
-    c.* = .{ .editor = e, .pos = pos, .child = w };
+    c.* = .{ .editor = e, .target = .{ .field = pos }, .child = w };
     return c.widget();
 }
 
@@ -311,10 +316,32 @@ fn help(e: *Editor, a: Allocator) Allocator.Error!vxfw.Widget {
     return col.widget();
 }
 
-/// Focuses its field on a left click; libvaxis' `TextField` ignores the mouse.
+/// The open prompt's suggestions, scrolled so the picked one is visible.
+fn draftList(e: *Editor, a: Allocator, height: u16) Allocator.Error!vxfw.Widget {
+    var items: std.ArrayList(vxfw.FlexItem) = .empty;
+    const matches = try e.draftMatches(a);
+    const title = if (e.drafts.items.len == 0) text.drafts_none else if (matches.len == 0) text.drafts_no_match else text.drafts_title;
+    try items.append(a, .init(try heading(a, title.in(e.lang)), 0));
+    const rows: usize = height -| 1;
+    const pick = e.draft_pick orelse 0;
+    const first = if (pick >= rows) pick + 1 - rows else 0;
+    for (matches[first..@min(matches.len, first + rows)], first..) |name, i| {
+        const picked = e.draft_pick == i;
+        const style: vaxis.Style = if (picked) .{ .bg = color.focus_bg, .bold = true } else .{};
+        const c = try a.create(Clickable);
+        c.* = .{ .editor = e, .target = .{ .draft = name }, .child = try label(a, try std.fmt.allocPrint(a, "   {s}", .{name}), style) };
+        try items.append(a, .init(c.widget(), 0));
+    }
+    const col = try a.create(vxfw.FlexColumn);
+    col.* = .{ .children = items.items };
+    return col.widget();
+}
+
+/// Acts on a left click: focuses a field (libvaxis' `TextField` ignores the
+/// mouse) or opens a suggested draft.
 const Clickable = struct {
     editor: *Editor,
-    pos: Pos,
+    target: union(enum) { field: Pos, draft: []const u8 },
     child: vxfw.Widget,
 
     fn widget(self: *Clickable) vxfw.Widget {
@@ -324,7 +351,10 @@ const Clickable = struct {
     fn handleEvent(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
         const self: *Clickable = @ptrCast(@alignCast(ptr));
         switch (event) {
-            .mouse => |m| if (m.type == .press and m.button == .left) try self.editor.click(ctx, self.pos),
+            .mouse => |m| if (m.type == .press and m.button == .left) switch (self.target) {
+                .field => |pos| try self.editor.click(ctx, pos),
+                .draft => |name| try self.editor.clickDraft(ctx, name),
+            },
             else => {},
         }
     }

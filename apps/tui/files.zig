@@ -84,6 +84,35 @@ pub fn open(e: *Editor, io: Io, path: []const u8) Allocator.Error!void {
     e.setNotice(false, text.opened, .{path});
 }
 
+/// The `.json` files in `e.dir`, newest first, for the open prompt.
+/// Unreadable folders just give no suggestions.
+pub fn listDrafts(e: *Editor, io: Io) Allocator.Error!void {
+    for (e.drafts.items) |n| e.gpa.free(n);
+    e.drafts.clearRetainingCapacity();
+    var dir = e.dir.openDir(io, ".", .{ .iterate = true }) catch return;
+    defer dir.close(io);
+    const Found = struct { name: []u8, mtime: i96 };
+    var found: std.ArrayList(Found) = .empty;
+    defer found.deinit(e.gpa);
+    var it = dir.iterate();
+    while (it.next(io) catch null) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".json")) continue;
+        const st = dir.statFile(io, entry.name, .{}) catch continue;
+        const name = try e.gpa.dupe(u8, entry.name);
+        found.append(e.gpa, .{ .name = name, .mtime = st.mtime.nanoseconds }) catch |err| {
+            e.gpa.free(name);
+            return err;
+        };
+    }
+    std.mem.sort(Found, found.items, {}, struct {
+        fn newer(_: void, x: Found, y: Found) bool {
+            return x.mtime > y.mtime or (x.mtime == y.mtime and std.mem.lessThan(u8, x.name, y.name));
+        }
+    }.newer);
+    try e.drafts.ensureTotalCapacity(e.gpa, found.items.len);
+    for (found.items) |f| e.drafts.appendAssumeCapacity(f.name);
+}
+
 // ---------------------------------------------------------------- recovery
 
 /// Enables autosave to `path`. If a recovery file from an earlier session
@@ -300,6 +329,36 @@ test "writing a PDF remembers the number, the buyer and a first seller" {
     const again = try zigferd.decodeProfile(a, try h.read(a, "config/profile.json"));
     try std.testing.expectEqualStrings("Neu GmbH", again.seller.name);
     try std.testing.expectEqualStrings("RE 1/2", again.lastInvoiceNumber);
+}
+
+test "Ctrl-O suggests the drafts in the folder, newest first" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    const io = std.testing.io;
+    for ([_][]const u8{ "RE-1.json", "RE-2.json", "Angebot.json", "notes.txt" }, 0..) |name, i| {
+        try h.tmp.dir.writeFile(io, .{ .sub_path = name, .data = valid_json });
+        const f = try h.tmp.dir.openFile(io, name, .{ .mode = .read_write });
+        defer f.close(io);
+        const t: Io.Timestamp = .{ .nanoseconds = @as(i96, @intCast(i + 1)) * std.time.ns_per_s };
+        try f.setTimestamps(io, .{ .access_timestamp = .{ .new = t }, .modify_timestamp = .{ .new = t } });
+    }
+    try h.press(ctrl('o'));
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "Angebot.json", "RE-2.json", "RE-1.json" }), try h.editor.draftMatches(a));
+
+    try h.typeText("re");
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "RE-2.json", "RE-1.json" }), try h.editor.draftMatches(a));
+    try h.press(.{ .codepoint = Key.down });
+    try h.press(.{ .codepoint = Key.down });
+    try std.testing.expectEqualStrings("RE-1.json", try Editor.value(a, &h.editor.prompt_field));
+    try h.press(.{ .codepoint = Key.tab });
+    try std.testing.expectEqualStrings("RE-2.json", try Editor.value(a, &h.editor.prompt_field));
+    // The choice does not narrow the list; only typing does.
+    try std.testing.expectEqual(@as(usize, 2), (try h.editor.draftMatches(a)).len);
+    try h.press(enter);
+    try std.testing.expectEqualStrings("RE-2", h.editor.stem.items);
 }
 
 test "Ctrl-O opens a draft" {

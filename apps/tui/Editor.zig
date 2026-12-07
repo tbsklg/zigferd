@@ -66,6 +66,12 @@ notice: Notice = .{},
 profile: zigferd.Profile = .{},
 profile_arena: std.heap.ArenaAllocator,
 profile_path: std.ArrayList(u8) = .empty,
+/// `.json` files in `dir` while the open prompt is shown, newest first.
+drafts: std.ArrayList([]u8) = .empty,
+/// What the user typed in the open prompt; suggestions start with it.
+draft_filter: std.ArrayList(u8) = .empty,
+/// The suggestion put into the open prompt with ↑ / ↓ / Tab.
+draft_pick: ?usize = null,
 /// Ctrl-Space on the buyer name steps through the customers matching what
 /// was typed before the first press.
 customer_cycle: ?struct { pos: Pos, index: usize } = null,
@@ -140,6 +146,9 @@ pub fn destroy(self: *Editor) void {
     self.recovery_path.deinit(gpa);
     self.profile_path.deinit(gpa);
     self.customer_prefix.deinit(gpa);
+    for (self.drafts.items) |n| gpa.free(n);
+    self.drafts.deinit(gpa);
+    self.draft_filter.deinit(gpa);
     self.profile_arena.deinit();
     self.prompt_field.deinit();
     gpa.destroy(self);
@@ -620,7 +629,23 @@ fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, ke
         .save_pdf, .save_json, .open => if (key.matches(Key.escape, .{}) or isQuit(key)) {
             try self.closePrompt(ctx);
             ctx.consumeAndRedraw();
-        } else try self.forwardKey(ctx, &self.prompt_field, key),
+        } else if (kind == .open and (key.matches(Key.down, .{}) or key.matches(Key.tab, .{}))) {
+            try self.pickDraft(1);
+            ctx.consumeAndRedraw();
+        } else if (kind == .open and (key.matches(Key.up, .{}) or key.matches(Key.tab, .{ .shift = true }))) {
+            try self.pickDraft(-1);
+            ctx.consumeAndRedraw();
+        } else {
+            try self.forwardKey(ctx, &self.prompt_field, key);
+            if (kind == .open and self.prompt == .open) {
+                // Typing narrows the suggestions to what was typed.
+                const typed = try value(self.gpa, &self.prompt_field);
+                defer self.gpa.free(typed);
+                self.draft_filter.clearRetainingCapacity();
+                try self.draft_filter.appendSlice(self.gpa, typed);
+                self.draft_pick = null;
+            }
+        },
     }
 }
 
@@ -694,6 +719,13 @@ pub fn location(self: *const Editor, a: Allocator, at: ?Pos) Allocator.Error![]c
 
 pub fn openPrompt(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind) Allocator.Error!void {
     self.prompt = kind;
+    if (kind == .open) {
+        try files.listDrafts(self, ctx.io);
+        self.draft_filter.clearRetainingCapacity();
+        self.draft_pick = null;
+        self.prompt_field.clearRetainingCapacity();
+        return ctx.requestFocus(self.prompt_field.widget());
+    }
     const ext = switch (kind) {
         .save_pdf => ".pdf",
         .save_json, .open => ".json",
@@ -711,6 +743,36 @@ pub fn openPrompt(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind) Allo
         try self.prompt_field.insertSliceAtCursor(ext);
     }
     try ctx.requestFocus(self.prompt_field.widget());
+}
+
+/// The suggested drafts whose name starts with what was typed.
+pub fn draftMatches(self: *const Editor, a: Allocator) Allocator.Error![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    const prefix = trim(self.draft_filter.items);
+    for (self.drafts.items) |name| {
+        if (name.len >= prefix.len and std.ascii.eqlIgnoreCase(name[0..prefix.len], prefix)) try out.append(a, name);
+    }
+    return out.items;
+}
+
+/// Puts the next (`delta` 1) or previous (-1) suggestion into the prompt.
+fn pickDraft(self: *Editor, delta: isize) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const matches = try self.draftMatches(arena.allocator());
+    if (matches.len == 0) return;
+    const n: isize = @intCast(matches.len);
+    const next: isize = if (self.draft_pick) |p| @mod(@as(isize, @intCast(p)) + delta, n) else if (delta > 0) 0 else n - 1;
+    self.draft_pick = @intCast(next);
+    try setText(&self.prompt_field, matches[self.draft_pick.?]);
+}
+
+/// Opens a suggested draft the user clicked.
+pub fn clickDraft(self: *Editor, ctx: *vxfw.EventContext, name: []const u8) anyerror!void {
+    if (self.prompt != .open) return;
+    try setText(&self.prompt_field, name);
+    try onPromptSubmit(self, ctx, name);
+    ctx.consumeAndRedraw();
 }
 
 fn closePrompt(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {

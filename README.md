@@ -107,7 +107,9 @@ F1 shows all keys. The essentials:
 - Ctrl-N / Ctrl-D add / delete a line item, Ctrl-Z restores the deleted
   one, Alt-↑ / Alt-↓ move it, Alt-C duplicates it.
 - Ctrl-S saves the draft (JSON, usable with the CLI too), Ctrl-P writes the
-  PDF together with the draft next to it, Ctrl-O opens a draft, Alt-N
+  PDF together with the draft next to it, Ctrl-O opens a draft (it lists
+  the `.json` files of the current folder, newest first: ↑ ↓ / Tab pick,
+  typing filters, Enter or a click opens), Alt-N
   starts a new invoice, Ctrl-C (or Ctrl-Q) quits; with unsaved changes it
   asks first, and a second Ctrl-C quits anyway. Existing files are only overwritten
   after asking.
