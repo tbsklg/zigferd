@@ -71,18 +71,22 @@
       }
     },
     "git-native-issuez": {
-      "flake": false,
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
       "locked": {
-        "lastModified": 1796399765,
-        "narHash": "sha256-l8lmUJajuaJu2SMfFEIrGfGWCcmuXdvEFyf7YGWi5ow=",
+        "lastModified": 1796586766,
+        "narHash": "sha256-FUFXw+3gG5IKODNlN5s6V0ZBqhXa2krUps54TYFCk68=",
         "owner": "EuroZig",
-        "repo": "git-native-issuez",
-        "rev": "1d218eae47ae6a89b8fed8dac63994d788b3b72f",
+        "repo": "nix-git-native-issuez",
+        "rev": "c0a01ae0c7737aac231845cea32e654bdc5b101a",
         "type": "github"
       },
       "original": {
         "owner": "EuroZig",
-        "repo": "git-native-issuez",
+        "repo": "nix-git-native-issuez",
         "type": "github"
       }
     },

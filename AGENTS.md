@@ -13,6 +13,7 @@ zig build test --summary all   # unit tests
 zig build                      # CLI, TUI, C library, web/zigferd.wasm
 zig build tui                  # run the TUI
 python3 -m http.server 8000 --directory web
+devenv up                      # both: rebuild wasm on change + serve web/
 ```
 
 ## Rules

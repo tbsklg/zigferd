@@ -1,8 +1,10 @@
 # yaml-language-server: $schema=https://devenv.sh/devenv.schema.json
 inputs:
   git-native-issuez:
-    url: github:EuroZig/git-native-issuez
-    flake: false
+    url: github:EuroZig/nix-git-native-issuez
+    inputs:
+      nixpkgs:
+        follows: nixpkgs
   git-hooks:
     url: github:cachix/git-hooks.nix
     inputs:
