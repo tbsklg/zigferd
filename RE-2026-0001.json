@@ -1,0 +1,42 @@
+{
+  "invoiceNumber": "RE-2026-0001",
+  "issueDate": "2026-12-07",
+  "dueDate": "",
+  "currency": "EUR",
+  "buyerReference": "",
+  "note": "",
+  "seller": {
+    "name": "Sell Er",
+    "street": "",
+    "zip": "",
+    "city": "",
+    "country": "DE",
+    "vatId": "",
+    "email": ""
+  },
+  "buyer": {
+    "name": "Buy Er",
+    "street": "",
+    "zip": "",
+    "city": "",
+    "country": "DE",
+    "vatId": "",
+    "email": ""
+  },
+  "items": [
+    {
+      "description": "ert",
+      "quantity": 2,
+      "unit": "",
+      "unitPrice": 12.45,
+      "taxRate": 12
+    },
+    {
+      "description": "ertrtert",
+      "quantity": 4,
+      "unit": "",
+      "unitPrice": 54.34,
+      "taxRate": 19
+    }
+  ]
+}

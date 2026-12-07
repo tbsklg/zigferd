@@ -615,8 +615,9 @@ fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, ke
             }
             ctx.consumeAndRedraw();
         },
-        // Enter reaches the prompt field, whose `onSubmit` acts.
-        .save_pdf, .save_json, .open => if (key.matches(Key.escape, .{}) or key.mods.ctrl) {
+        // Enter reaches the prompt field, whose `onSubmit` acts. Other Ctrl
+        // keys must reach it too: pasting sends Ctrl-V or a bare Ctrl press.
+        .save_pdf, .save_json, .open => if (key.matches(Key.escape, .{}) or isQuit(key)) {
             try self.closePrompt(ctx);
             ctx.consumeAndRedraw();
         } else try self.forwardKey(ctx, &self.prompt_field, key),
@@ -1331,6 +1332,26 @@ test "the save prompt proposes a path from the invoice number" {
     try std.testing.expectEqualStrings("RE_1_2.pdf", try value(arena.allocator(), &h.editor.prompt_field));
     try h.press(.{ .codepoint = Key.escape });
     try std.testing.expect(h.editor.prompt == null);
+}
+
+test "the path prompt takes Ctrl keys and pasted text" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var h = try Harness.init();
+    defer h.deinit();
+    try h.press(ctrl('s'));
+    try h.press(ctrl('u'));
+    // What a terminal with the kitty keyboard protocol sends around a paste.
+    try h.press(.{ .codepoint = Key.left_control, .mods = .{ .ctrl = true } });
+    try h.press(.{ .codepoint = 'v', .mods = .{ .ctrl = true, .shift = true } });
+    try h.typeText("out/draft.json");
+    try std.testing.expectEqual(PromptKind.save_json, h.editor.prompt.?);
+    try std.testing.expectEqualStrings("out/draft.json", try value(arena.allocator(), &h.editor.prompt_field));
+    try h.press(.{ .codepoint = Key.escape });
+    try std.testing.expect(h.editor.prompt == null);
+    try h.press(ctrl('o'));
+    try h.press(ctrl('c'));
+    try std.testing.expect(h.editor.prompt == null and !h.ctx.quit);
 }
 
 test "quitting with unsaved changes asks first" {
