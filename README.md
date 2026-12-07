@@ -85,6 +85,9 @@ python3 -m http.server 8000
 # open http://localhost:8000
 ```
 
+With devenv, `devenv up` does both: it rebuilds `web/zigferd.wasm` on every
+change and serves `web/` on http://localhost:8000.
+
 ## Run the TUI
 
 ```sh
