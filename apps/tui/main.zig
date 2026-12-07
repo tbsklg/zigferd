@@ -15,12 +15,24 @@ pub fn main(init: std.process.Init) !void {
 
     var args = init.minimal.args.iterate();
     _ = args.skip();
-    if (args.next()) |path| try load(gpa, io, editor, path);
+    const path = args.next();
+    if (path) |p| try load(gpa, io, editor, p);
+    if (try recoveryPath(init.arena.allocator(), init.environ_map)) |rp| {
+        try editor.setRecoveryPath(io, rp, path == null);
+    }
 
     var buffer: [1024]u8 = undefined;
     var app: vxfw.App = try .init(io, gpa, init.environ_map, &buffer);
     defer app.deinit();
     try app.run(editor.widget(), .{});
+}
+
+/// `$XDG_STATE_HOME/zigferd/recovery.json`, as the XDG base directory spec
+/// places state that should survive a restart.
+fn recoveryPath(a: std.mem.Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
+    if (env.get("XDG_STATE_HOME")) |d| if (d.len > 0) return try std.fs.path.join(a, &.{ d, "zigferd", "recovery.json" });
+    const home = env.get("HOME") orelse return null;
+    return try std.fs.path.join(a, &.{ home, ".local", "state", "zigferd", "recovery.json" });
 }
 
 fn load(gpa: std.mem.Allocator, io: std.Io, editor: *Editor, path: []const u8) !void {

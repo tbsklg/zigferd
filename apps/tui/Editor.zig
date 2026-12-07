@@ -23,18 +23,33 @@ items: std.ArrayList(*ItemRow) = .empty,
 spare: std.ArrayList(*ItemRow) = .empty,
 focus: Pos = .{ .row = 0 },
 list: vxfw.ListView = .{ .children = .{ .slice = &.{} }, .draw_cursor = false },
+/// Changes that are not in a saved draft yet. Writing a PDF saves the draft
+/// next to it; a PDF alone cannot be edited again.
 dirty: bool = false,
+/// Changes that are not in the recovery file yet.
+unrecovered: bool = false,
+/// Files are read and written relative to this directory.
+dir: std.Io.Dir = .cwd(),
+/// Where unsaved changes are autosaved; null disables autosave.
+recovery_path: std.ArrayList(u8) = .empty,
 /// File path without extension that saves default to, e.g. `invoices/RE-1`.
 stem: std.ArrayList(u8) = .empty,
 prompt: ?PromptKind = null,
+/// The save that waits for the answer to `.overwrite`.
+pending_save: SaveKind = .json,
 prompt_field: TextField,
 notice: Notice = .{},
+/// The last deleted line item, for Ctrl-Z.
+undo: ?struct { row: *ItemRow, at: usize } = null,
 
 const ItemRow = struct { fields: [item_specs.len]TextField };
 
 pub const Pos = struct { row: usize, col: usize = 0 };
 
-const PromptKind = enum { save_pdf, save_json, quit };
+const PromptKind = enum { save_pdf, save_json, quit, overwrite, restore };
+const SaveKind = enum { pdf, json };
+
+const autosave_ms = 3000;
 
 const Notice = struct {
     buf: [200]u8 = undefined,
@@ -113,6 +128,10 @@ pub fn destroy(self: *Editor) void {
     for (&self.header) |*f| f.deinit();
     for (&self.seller) |*f| f.deinit();
     for (&self.buyer) |*f| f.deinit();
+    if (self.undo) |u| self.spare.append(gpa, u.row) catch {
+        for (&u.row.fields) |*f| f.deinit();
+        gpa.destroy(u.row);
+    };
     for ([_][]*ItemRow{ self.items.items, self.spare.items }) |rows| for (rows) |r| {
         for (&r.fields) |*f| f.deinit();
         gpa.destroy(r);
@@ -120,6 +139,7 @@ pub fn destroy(self: *Editor) void {
     self.items.deinit(gpa);
     self.spare.deinit(gpa);
     self.stem.deinit(gpa);
+    self.recovery_path.deinit(gpa);
     self.prompt_field.deinit();
     gpa.destroy(self);
 }
@@ -130,6 +150,7 @@ fn newField(self: *Editor) TextField {
 
 /// Fills the form from a draft. `stem` is the path saves default to.
 pub fn load(self: *Editor, d: zigferd.Draft, stem: []const u8) Allocator.Error!void {
+    self.stem.clearRetainingCapacity();
     try self.stem.appendSlice(self.gpa, stem);
     const header_values = [_][]const u8{ d.invoiceNumber, d.issueDate, d.dueDate, d.currency, d.buyerReference, d.note };
     for (&self.header, header_values) |*f, v| try f.insertSliceAtCursor(v);
@@ -161,15 +182,28 @@ fn fmtNumber(buf: []u8, v: ?f64) []const u8 {
 
 /// Text as typed; the strings in the result are allocated in `a`.
 pub fn draft(self: *const Editor, a: Allocator) error{ OutOfMemory, NotANumber }!zigferd.Draft {
+    return self.draftWith(a, false);
+}
+
+/// Like `draft`, but a number field that is not a number becomes blank: for
+/// the recovery file, which must be written whatever was typed.
+fn draftLenient(self: *const Editor, a: Allocator) Allocator.Error!zigferd.Draft {
+    return self.draftWith(a, true) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotANumber => unreachable,
+    };
+}
+
+fn draftWith(self: *const Editor, a: Allocator, lenient: bool) error{ OutOfMemory, NotANumber }!zigferd.Draft {
     const items = try a.alloc(zigferd.DraftItem, self.items.items.len);
     for (self.items.items, items) |r, *out| {
         const f = &r.fields;
         out.* = .{
             .description = try value(a, &f[@backingInt(I.description)]),
             .unit = try value(a, &f[@backingInt(I.unit)]),
-            .quantity = try number(try value(a, &f[@backingInt(I.quantity)])),
-            .unitPrice = try number(try value(a, &f[@backingInt(I.unit_price)])),
-            .taxRate = try number(try value(a, &f[@backingInt(I.tax_rate)])),
+            .quantity = try numberOr(try value(a, &f[@backingInt(I.quantity)]), lenient),
+            .unitPrice = try numberOr(try value(a, &f[@backingInt(I.unit_price)]), lenient),
+            .taxRate = try numberOr(try value(a, &f[@backingInt(I.tax_rate)]), lenient),
         };
     }
     const h = &self.header;
@@ -200,6 +234,10 @@ fn party(a: Allocator, f: *const [party_specs.len]TextField) Allocator.Error!zig
 
 fn value(a: Allocator, f: *const TextField) Allocator.Error![]const u8 {
     return std.mem.concat(a, u8, &.{ f.buf.firstHalf(), f.buf.secondHalf() });
+}
+
+fn numberOr(s: []const u8, lenient: bool) error{NotANumber}!?f64 {
+    return number(s) catch |e| if (lenient) null else e;
 }
 
 /// Accepts a decimal comma. Blank is null, like an absent JSON field.
@@ -276,7 +314,15 @@ pub fn widget(self: *Editor) vxfw.Widget {
 fn typeErasedHandleEvent(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
     const self: *Editor = @ptrCast(@alignCast(ptr));
     switch (event) {
-        .init, .focus_in => try self.setFocus(ctx, self.focus),
+        .init => {
+            try self.setFocus(ctx, self.focus);
+            try ctx.tick(autosave_ms, self.widget());
+        },
+        .focus_in => try self.setFocus(ctx, self.focus),
+        .tick => {
+            self.autosave(ctx.io);
+            try ctx.tick(autosave_ms, self.widget());
+        },
         else => {},
     }
 }
@@ -309,8 +355,10 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) Allocator.Er
         try self.addItem(ctx);
     } else if (key.matches('d', .{ .ctrl = true })) {
         try self.deleteItem(ctx);
+    } else if (key.matches('z', .{ .ctrl = true })) {
+        try self.undoDelete(ctx);
     } else if (key.matches('s', .{ .ctrl = true })) {
-        try self.openPrompt(ctx, .save_pdf);
+        try self.startPdfSave(ctx);
     } else if (key.matches('o', .{ .ctrl = true })) {
         try self.openPrompt(ctx, .save_json);
     } else if (key.matches('q', .{ .ctrl = true }) or key.matches('c', .{ .ctrl = true })) {
@@ -319,12 +367,27 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) Allocator.Er
     ctx.consumeAndRedraw();
 }
 
+fn isYes(key: Key) bool {
+    return key.matchesAny(&.{ 'y', 'Y', 'j', 'J' }, .{}) or key.matchesAny(&.{ 'y', 'j' }, .{ .shift = true });
+}
+
 fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, key: Key) Allocator.Error!void {
     switch (kind) {
         .quit => {
-            if (key.matchesAny(&.{ 'y', 'Y' }, .{}) or key.matches('y', .{ .shift = true })) {
+            if (isYes(key)) {
+                self.deleteRecovery(ctx.io);
                 ctx.quit = true;
             } else try self.closePrompt(ctx);
+            ctx.consumeAndRedraw();
+        },
+        .overwrite => {
+            try self.closePrompt(ctx);
+            if (isYes(key)) self.save(ctx.io, self.pending_save) else self.setNotice(false, "Not saved.", .{});
+            ctx.consumeAndRedraw();
+        },
+        .restore => {
+            try self.closePrompt(ctx);
+            if (isYes(key)) try self.restoreRecovery(ctx.io) else self.deleteRecovery(ctx.io);
             ctx.consumeAndRedraw();
         },
         // Enter reaches the prompt field, whose `onSubmit` saves.
@@ -337,27 +400,52 @@ fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, ke
 
 fn onChange(ptr: ?*anyopaque, _: *vxfw.EventContext, _: []const u8) anyerror!void {
     const self: *Editor = @ptrCast(@alignCast(ptr.?));
+    self.markChanged();
+}
+
+fn markChanged(self: *Editor) void {
     self.dirty = true;
+    self.unrecovered = true;
 }
 
 fn onPromptSubmit(ptr: ?*anyopaque, ctx: *vxfw.EventContext, input: []const u8) anyerror!void {
     const self: *Editor = @ptrCast(@alignCast(ptr.?));
     const path = std.mem.trim(u8, input, " ");
     if (path.len == 0) return;
-    const kind = self.prompt.?;
+    const save_kind: SaveKind = switch (self.prompt.?) {
+        .save_pdf => .pdf,
+        .save_json => .json,
+        else => unreachable,
+    };
     self.stem.clearRetainingCapacity();
     try self.stem.appendSlice(self.gpa, stripExtension(path));
     try self.closePrompt(ctx);
-    switch (kind) {
-        .save_pdf => self.savePdf(ctx.io, path),
-        .save_json => self.saveJson(ctx.io, path),
-        .quit => unreachable,
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    if (try self.targetExists(arena.allocator(), ctx.io, save_kind)) |existing| {
+        self.pending_save = save_kind;
+        self.prompt = .overwrite;
+        self.setNotice(false, "{s} exists.", .{existing});
+    } else self.save(ctx.io, save_kind);
+}
+
+/// Opens the PDF save prompt only for a valid invoice; otherwise shows why
+/// and focuses the field to fix.
+fn startPdfSave(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    switch (try self.check(arena.allocator())) {
+        .valid => try self.openPrompt(ctx, .save_pdf),
+        .invalid => |e| {
+            self.setNotice(true, "Not saved: {s}{s}", .{ try location(arena.allocator(), e.at), e.msg });
+            if (e.at) |at| try self.setFocus(ctx, at);
+        },
     }
 }
 
 fn openPrompt(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind) Allocator.Error!void {
     self.prompt = kind;
-    if (kind == .quit) return;
+    if (kind != .save_pdf and kind != .save_json) return;
     self.prompt_field.clearRetainingCapacity();
     if (self.stem.items.len > 0) {
         try self.prompt_field.insertSliceAtCursor(self.stem.items);
@@ -401,35 +489,121 @@ fn setNotice(self: *Editor, is_error: bool, comptime fmt: []const u8, args: anyt
     self.notice = .{ .buf = self.notice.buf, .len = s.len, .is_error = is_error };
 }
 
-fn savePdf(self: *Editor, io: std.Io, path: []const u8) void {
-    var arena = std.heap.ArenaAllocator.init(self.gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const chk = self.check(a) catch return self.setNotice(true, "Out of memory.", .{});
-    const inv = switch (chk) {
-        .valid => |inv| inv,
-        .invalid => |e| return self.setNotice(true, "Not saved: {s}", .{e.msg}),
+/// The files a save writes: the PDF also writes the draft next to it, so
+/// the invoice stays editable.
+fn savePaths(self: *const Editor, a: Allocator, kind: SaveKind) Allocator.Error![]const []const u8 {
+    const json = try std.mem.concat(a, u8, &.{ self.stem.items, ".json" });
+    return switch (kind) {
+        .json => a.dupe([]const u8, &.{json}),
+        .pdf => a.dupe([]const u8, &.{ try std.mem.concat(a, u8, &.{ self.stem.items, ".pdf" }), json }),
     };
-    const pdf = zigferd.renderPdf(a, inv) catch return self.setNotice(true, "Out of memory.", .{});
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = pdf }) catch |e|
-        return self.setNotice(true, "Could not write {s}: {s}", .{ path, @errorName(e) });
-    self.dirty = false;
-    self.setNotice(false, "Wrote {s} ({d} bytes).", .{ path, pdf.len });
 }
 
-fn saveJson(self: *Editor, io: std.Io, path: []const u8) void {
+/// The first file the save would overwrite, as a name for the prompt.
+fn targetExists(self: *Editor, a: Allocator, io: std.Io, kind: SaveKind) Allocator.Error!?[]const u8 {
+    for (try self.savePaths(a, kind)) |p| {
+        self.dir.access(io, p, .{}) catch continue;
+        return p;
+    }
+    return null;
+}
+
+fn save(self: *Editor, io: std.Io, kind: SaveKind) void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    self.saveIn(arena.allocator(), io, kind) catch |e| switch (e) {
+        error.OutOfMemory => self.setNotice(true, "Out of memory.", .{}),
+        error.NotANumber => self.setNotice(true, "Not saved: a number field is not a number.", .{}),
+        error.Invalid, error.WriteFailed => {},
+    };
+}
+
+fn saveIn(self: *Editor, a: Allocator, io: std.Io, kind: SaveKind) error{ OutOfMemory, NotANumber, Invalid, WriteFailed }!void {
+    const paths = try self.savePaths(a, kind);
+    const d = try self.draft(a);
+    if (kind == .pdf) {
+        const inv = switch (try self.check(a)) {
+            .valid => |inv| inv,
+            .invalid => |e| {
+                self.setNotice(true, "Not saved: {s}", .{e.msg});
+                return error.Invalid;
+            },
+        };
+        try self.writeFile(io, paths[0], try zigferd.renderPdf(a, inv));
+    }
+    try self.writeFile(io, paths[paths.len - 1], try zigferd.encodeJson(a, d));
+    self.dirty = false;
+    self.deleteRecovery(io);
+    switch (kind) {
+        .pdf => self.setNotice(false, "Wrote {s} and {s}.", .{ paths[0], paths[1] }),
+        .json => self.setNotice(false, "Wrote {s}.", .{paths[0]}),
+    }
+}
+
+fn writeFile(self: *Editor, io: std.Io, path: []const u8, data: []const u8) error{WriteFailed}!void {
+    self.dir.writeFile(io, .{ .sub_path = path, .data = data }) catch |e| {
+        self.setNotice(true, "Could not write {s}: {s}", .{ path, @errorName(e) });
+        return error.WriteFailed;
+    };
+}
+
+// ---------------------------------------------------------------- recovery
+
+/// Enables autosave to `path`. If a recovery file from an earlier session
+/// exists, asks whether to restore it.
+pub fn setRecoveryPath(self: *Editor, io: std.Io, path: []const u8, offer_restore: bool) Allocator.Error!void {
+    self.recovery_path.clearRetainingCapacity();
+    try self.recovery_path.appendSlice(self.gpa, path);
+    if (!offer_restore) return;
+    self.dir.access(io, path, .{}) catch return;
+    self.prompt = .restore;
+}
+
+fn autosave(self: *Editor, io: std.Io) void {
+    if (!self.unrecovered or self.recovery_path.items.len == 0) return;
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const d = self.draft(a) catch |e| return self.setNotice(true, "Not saved: {s}", .{switch (e) {
-        error.OutOfMemory => "out of memory.",
-        error.NotANumber => "a number field is not a number.",
-    }});
-    const json = zigferd.encodeJson(a, d) catch return self.setNotice(true, "Out of memory.", .{});
-    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = json }) catch |e|
-        return self.setNotice(true, "Could not write {s}: {s}", .{ path, @errorName(e) });
-    self.dirty = false;
-    self.setNotice(false, "Wrote {s}.", .{path});
+    const path = self.recovery_path.items;
+    const json = zigferd.encodeJson(a, self.draftLenient(a) catch return) catch return;
+    if (std.fs.path.dirname(path)) |d| self.dir.createDirPath(io, d) catch return;
+    self.dir.writeFile(io, .{ .sub_path = path, .data = json }) catch return;
+    self.unrecovered = false;
+}
+
+fn deleteRecovery(self: *Editor, io: std.Io) void {
+    self.unrecovered = false;
+    if (self.recovery_path.items.len == 0) return;
+    self.dir.deleteFile(io, self.recovery_path.items) catch {};
+}
+
+fn restoreRecovery(self: *Editor, io: std.Io) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const json = self.dir.readFileAlloc(io, self.recovery_path.items, a, .limited(16 * 1024 * 1024)) catch |e|
+        return self.setNotice(true, "Could not read the recovery file: {s}", .{@errorName(e)});
+    const d = zigferd.decodeJson(a, json) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return self.setNotice(true, "The recovery file is damaged.", .{}),
+    };
+    try self.clear();
+    try self.load(d, "");
+    self.markChanged();
+    self.setNotice(false, "Restored the unsaved invoice.", .{});
+}
+
+/// Empties the form: one blank line item, no file.
+fn clear(self: *Editor) Allocator.Error!void {
+    for (&self.header) |*f| f.clearRetainingCapacity();
+    for (&self.seller) |*f| f.clearRetainingCapacity();
+    for (&self.buyer) |*f| f.clearRetainingCapacity();
+    while (self.items.items.len > 0) self.removeItem(self.items.items.len - 1);
+    if (self.undo) |u| try self.spare.append(self.gpa, u.row);
+    self.undo = null;
+    _ = try self.insertItem(0);
+    self.stem.clearRetainingCapacity();
+    self.focus = .{ .row = 0 };
 }
 
 // ---------------------------------------------------------------- focus
@@ -518,15 +692,27 @@ fn removeItem(self: *Editor, i: usize) void {
 fn addItem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     const at = if (self.focus.row >= items_row) self.focus.row - items_row + 1 else self.items.items.len;
     _ = try self.insertItem(at);
-    self.dirty = true;
+    self.markChanged();
     try self.setFocus(ctx, .{ .row = items_row + at });
 }
 
 fn deleteItem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     if (self.focus.row < items_row) return;
-    self.removeItem(self.focus.row - items_row);
-    self.dirty = true;
+    const at = self.focus.row - items_row;
+    if (self.undo) |u| try self.spare.append(self.gpa, u.row);
+    self.undo = .{ .row = self.items.orderedRemove(at), .at = at };
+    self.markChanged();
+    self.setNotice(false, "Deleted item {d}. Ctrl-Z restores it.", .{at + 1});
     try self.setFocus(ctx, .{ .row = @min(self.focus.row, self.rowCount() - 1), .col = self.focus.col });
+}
+
+fn undoDelete(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+    const u = self.undo orelse return;
+    const at = @min(u.at, self.items.items.len);
+    try self.items.insert(self.gpa, at, u.row);
+    self.undo = null;
+    self.markChanged();
+    try self.setFocus(ctx, .{ .row = items_row + at, .col = self.focus.col });
 }
 
 // ---------------------------------------------------------------- drawing
@@ -670,7 +856,9 @@ fn status(self: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
         const label = switch (kind) {
             .save_pdf => " Save PDF as: ",
             .save_json => " Save JSON draft as: ",
-            .quit => return text(a, " Unsaved changes. Quit anyway? (y/n)", .{ .bold = true }),
+            .quit => return text(a, " The draft has unsaved changes. Quit anyway? (y/n)", .{ .bold = true }),
+            .overwrite => return text(a, try std.fmt.allocPrint(a, " {s} Overwrite? (y/n)", .{self.notice.buf[0..self.notice.len]}), .{ .bold = true }),
+            .restore => return text(a, " An unsaved invoice from an earlier session was found. Restore it? (y/n)", .{ .bold = true }),
         };
         self.prompt_field.style = .{ .bg = color.focus_bg };
         return flexRow(a, &.{
@@ -844,17 +1032,124 @@ test "items can be added and deleted" {
     try std.testing.expectEqual(items_row - 1, h.editor.focus.row);
 }
 
+const valid_json =
+    \\{ "invoiceNumber": "RE 1/2", "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"},
+    \\  "items": [{"description":"a","quantity":1,"unitPrice":1,"taxRate":19}, {"description":"b","quantity":2,"unitPrice":1,"taxRate":19}] }
+;
+
+fn loadValid(h: *Harness, a: Allocator) !void {
+    try h.editor.load(try zigferd.decodeJson(a, valid_json), "");
+}
+
+fn ctrl(c: u21) Key {
+    return .{ .codepoint = c, .mods = .{ .ctrl = true } };
+}
+
+fn char(comptime c: u8) Key {
+    return .{ .codepoint = c, .text = &.{c} };
+}
+
 test "save prompt proposes a path from the invoice number" {
-    var h = try Harness.init();
-    defer h.deinit();
-    try h.typeText("RE 1/2");
-    try h.press(.{ .codepoint = 's', .mods = .{ .ctrl = true } });
-    try std.testing.expectEqual(PromptKind.save_pdf, h.editor.prompt.?);
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
+    var h = try Harness.init();
+    defer h.deinit();
+    try loadValid(&h, arena.allocator());
+    try h.press(ctrl('s'));
+    try std.testing.expectEqual(PromptKind.save_pdf, h.editor.prompt.?);
     try std.testing.expectEqualStrings("RE_1_2.pdf", try value(arena.allocator(), &h.editor.prompt_field));
     try h.press(.{ .codepoint = Key.escape });
     try std.testing.expect(h.editor.prompt == null);
+}
+
+test "saving an invalid invoice as PDF focuses the problem instead of asking for a path" {
+    var h = try Harness.init();
+    defer h.deinit();
+    try h.editor.setFocus(&h.ctx, .{ .row = buyer_row });
+    try h.press(ctrl('s'));
+    try std.testing.expect(h.editor.prompt == null);
+    try std.testing.expectEqual(Pos{ .row = @backingInt(H.number) }, h.editor.focus);
+    try std.testing.expect(h.editor.notice.is_error);
+}
+
+test "the PDF is saved together with its draft, asking before overwriting" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var h = try Harness.init();
+    defer h.deinit();
+    h.editor.dir = tmp.dir;
+    try loadValid(&h, a);
+    h.editor.markChanged();
+
+    try h.press(ctrl('s'));
+    try h.press(.{ .codepoint = Key.enter });
+    try std.testing.expect(!h.editor.dirty);
+    const pdf = try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.pdf", a, .limited(1 << 20));
+    try std.testing.expect(std.mem.startsWith(u8, pdf, "%PDF"));
+    const json = try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.json", a, .limited(1 << 20));
+    try std.testing.expectEqualStrings("RE 1/2", (try zigferd.decodeJson(a, json)).invoiceNumber);
+
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "RE_1_2.json", .data = "keep" });
+    try h.press(ctrl('o'));
+    try h.press(.{ .codepoint = Key.enter });
+    try std.testing.expectEqual(PromptKind.overwrite, h.editor.prompt.?);
+    try h.press(char('n'));
+    try std.testing.expectEqualStrings("keep", try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.json", a, .limited(1 << 20)));
+    try h.press(ctrl('o'));
+    try h.press(.{ .codepoint = Key.enter });
+    try h.press(char('y'));
+    try std.testing.expect(h.editor.prompt == null);
+    try std.testing.expect(!std.mem.eql(u8, "keep", try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.json", a, .limited(1 << 20))));
+}
+
+test "a deleted item comes back with Ctrl-Z" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var h = try Harness.init();
+    defer h.deinit();
+    try loadValid(&h, arena.allocator());
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
+    try h.press(ctrl('d'));
+    try std.testing.expectEqual(@as(usize, 1), h.editor.items.items.len);
+    try h.press(ctrl('z'));
+    try std.testing.expectEqual(@as(usize, 2), h.editor.items.items.len);
+    try std.testing.expectEqualStrings("a", try value(arena.allocator(), &h.editor.items.items[0].fields[0]));
+    try std.testing.expectEqual(Pos{ .row = items_row }, h.editor.focus);
+}
+
+test "unsaved changes are autosaved and offered on the next start" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    {
+        var h = try Harness.init();
+        defer h.deinit();
+        h.editor.dir = tmp.dir;
+        try h.editor.setRecoveryPath(std.testing.io, "state/recovery.json", true);
+        try std.testing.expect(h.editor.prompt == null);
+        try h.typeText("RE-9");
+        try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.quantity) });
+        try h.typeText("x");
+        h.editor.autosave(std.testing.io);
+    }
+    var h = try Harness.init();
+    defer h.deinit();
+    h.editor.dir = tmp.dir;
+    try h.editor.setRecoveryPath(std.testing.io, "state/recovery.json", true);
+    try std.testing.expectEqual(PromptKind.restore, h.editor.prompt.?);
+    try h.press(char('y'));
+    try std.testing.expectEqualStrings("RE-9", try value(a, &h.editor.header[0]));
+    try std.testing.expect(h.editor.dirty);
+
+    // Saving the draft makes the recovery file obsolete.
+    try h.press(ctrl('o'));
+    try h.press(.{ .codepoint = Key.enter });
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "state/recovery.json", .{}));
 }
 
 test "quitting with unsaved changes asks first" {

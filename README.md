@@ -91,8 +91,14 @@ Tab / Shift-Tab / Enter and ↑ ↓ PgUp PgDn move between fields; editing keys
 are libvaxis' `TextField` ones (← → Home End, Ctrl-A/E/K/U/W, Alt-B/F).
 Totals and the first error update as you type, and the field the error
 refers to is shown in red. Ctrl-N adds a line item, Ctrl-D deletes the
-focused one, Ctrl-S saves the PDF, Ctrl-O saves the draft as JSON (usable
-with the CLI or the TUI), Ctrl-Q quits. Number fields accept a decimal comma.
+focused one and Ctrl-Z brings it back. Ctrl-S saves the PDF together with
+the draft as JSON next to it, Ctrl-O saves only the draft (usable with the
+CLI or the TUI), Ctrl-Q quits. Existing files are only overwritten after
+asking. Number fields accept a decimal comma.
+
+Unsaved changes are autosaved every few seconds to
+`$XDG_STATE_HOME/zigferd/recovery.json` (default `~/.local/state/…`); the
+next start without a file offers to restore them.
 
 ## Run the CLI
 
