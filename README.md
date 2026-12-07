@@ -144,7 +144,10 @@ defer gpa.free(pdf);
 
 `zigferd.decodeJson` / `encodeJson` convert between a `Draft` and the JSON
 format below; `zigferd.generate(gpa, json, &diag)` goes from JSON to PDF in
-one call. The library does no I/O and builds for any target, including
+one call. `parse` stops at the first error; `zigferd.check(a, draft)` lists
+every problem (`Problem`: error and item index) for forms that mark all bad
+fields at once, and `zigferd.parseItem` parses a single line item, e.g. to
+show its net amount before the rest of the invoice is complete. The library does no I/O and builds for any target, including
 `wasm32-freestanding`.
 
 ### From C and other languages
@@ -162,7 +165,8 @@ if (status != 0) {
 }
 ```
 
-`zigferd_totals` returns the VAT groups and totals as JSON. Status codes are
+`zigferd_totals` returns the VAT groups and totals as JSON, `zigferd_check`
+all problems of a draft as JSON. Status codes are
 stable; `zigferd_error_name` gives the error name (e.g. `InvalidUnitPrice`).
 The same functions are exported by `web/zigferd.wasm`; see `callZigferd` in
 `web/index.html` for how to call them from JavaScript.

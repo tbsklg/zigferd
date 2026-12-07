@@ -79,6 +79,28 @@ export fn zigferd_totals(json: [*]const u8, json_len: usize, out: *Result) c_int
     return 0;
 }
 
+export fn zigferd_check(json: [*]const u8, json_len: usize, out: *Result) c_int {
+    const bytes = problemsJson(json[0..json_len]) catch |e| return fail(out, e, .{});
+    out.* = .{ .data = bytes.ptr, .len = bytes.len };
+    return 0;
+}
+
+fn problemsJson(json: []const u8) zigferd.ParseError![]u8 {
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const problems = try zigferd.check(a, try zigferd.decodeJson(a, json));
+    const Entry = struct { status: c_int, name: []const u8, message: []const u8, item: i32 };
+    const entries = try a.alloc(Entry, problems.len);
+    for (problems, entries) |p, *e| e.* = .{
+        .status = status(p.err),
+        .name = @errorName(p.err),
+        .message = zigferd.message(p.err),
+        .item = if (p.item) |i| @intCast(i) else -1,
+    };
+    return std.json.Stringify.valueAlloc(allocator, entries, .{});
+}
+
 export fn zigferd_error_name(code: c_int) [*:0]const u8 {
     const e = fromStatus(code) orelse return if (code == 0) "Ok" else "Unknown";
     return @errorName(e);
@@ -145,5 +167,18 @@ test "totals as JSON" {
     defer zigferd_free(out.data, out.len);
     try std.testing.expectEqualStrings(
         \\{"currency":"EUR","lineTotal":"1515.50","taxTotal":"286.09","grandTotal":"1801.59","vat":[{"rate":"19.00","basis":"1500.00","tax":"285.00"},{"rate":"7.00","basis":"15.50","tax":"1.09"}]}
+    , out.data.?[0..out.len]);
+}
+
+test "check lists all problems as JSON" {
+    var out: Result = .{};
+    const json =
+        \\{ "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"a","quantity":1,"unitPrice":1,"taxRate":0}, {"description":"b","quantity":1,"unitPrice":1,"taxRate":200}] }
+    ;
+    try std.testing.expectEqual(@as(c_int, 0), zigferd_check(json.ptr, json.len, &out));
+    defer zigferd_free(out.data, out.len);
+    try std.testing.expectEqualStrings(
+        \\[{"status":3,"name":"MissingInvoiceNumber","message":"Invoice number is required.","item":-1},{"status":18,"name":"InvalidTaxRate","message":"VAT rate must be between 0 and 100.","item":1}]
     , out.data.?[0..out.len]);
 }

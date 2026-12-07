@@ -17,6 +17,7 @@ pub const Draft = model.Draft;
 pub const DraftParty = model.DraftParty;
 pub const DraftItem = model.DraftItem;
 pub const Diagnostic = model.Diagnostic;
+pub const Problem = model.Problem;
 pub const ParseError = model.ParseError;
 
 pub const Invoice = model.Invoice;
@@ -33,6 +34,8 @@ pub const Hundredths = model.Hundredths;
 pub const BasisPoints = model.BasisPoints;
 
 pub const parse = model.parse;
+pub const check = model.check;
+pub const parseItem = model.parseItem;
 pub const parseJson = model.parseJson;
 pub const decodeJson = model.decodeJson;
 pub const encodeJson = model.encodeJson;

@@ -154,6 +154,13 @@ pub const Diagnostic = struct {
     item: ?usize = null,
 };
 
+/// One reason a draft is not a valid invoice; see `check`.
+pub const Problem = struct {
+    err: ParseError,
+    /// Index into `Draft.items` for line item errors.
+    item: ?usize = null,
+};
+
 pub const ParseError = error{
     InvalidJson,
     MissingInvoiceNumber,
@@ -205,46 +212,104 @@ pub fn parseJson(a: Allocator, json: []const u8, diag: ?*Diagnostic) ParseError!
 }
 
 /// The only way from untrusted input to an `Invoice`. Strings in the result
-/// may point into `draft`. On an item error, `diag.item` is set.
+/// may point into `draft`. Stops at the first error; on an item error,
+/// `diag.item` is set. `check` lists all errors instead.
 pub fn parse(a: Allocator, raw: Draft, diag: ?*Diagnostic) ParseError!Invoice {
-    const number = try requiredText(raw.invoiceNumber, error.MissingInvoiceNumber);
+    var c: Collector = .{ .a = a, .diag = diag };
+    return (try parseWith(a, raw, &c)).?;
+}
 
-    const issue_text = try requiredText(raw.issueDate, error.MissingIssueDate);
-    const issue_date = Date.parseIso8601(issue_text) orelse return error.InvalidIssueDate;
+/// Every problem that keeps `raw` from being an invoice, in form order; empty
+/// when `parse` would succeed.
+pub fn check(a: Allocator, raw: Draft) Allocator.Error![]const Problem {
+    var problems: std.ArrayList(Problem) = .empty;
+    var c: Collector = .{ .a = a, .problems = &problems };
+    _ = parseWith(a, raw, &c) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => unreachable,
+    };
+    return problems.items;
+}
 
-    const due_date: ?Date = if (optionalText(raw.dueDate)) |s|
-        Date.parseIso8601(s) orelse return error.InvalidDueDate
-    else
-        null;
+/// One line item on its own, so a front end can show its net amount while
+/// other parts of the invoice are still incomplete.
+pub fn parseItem(a: Allocator, raw: DraftItem) ParseError!Line {
+    var c: Collector = .{ .a = a };
+    return (try parseLine(&c, raw)).?;
+}
 
-    const currency_text = optionalText(raw.currency) orelse default_currency;
-    const currency = (try parseCode(a, currency_text, 3, 3, false)) orelse return error.InvalidCurrency;
+/// Runs the field rules either failing fast (`parse`) or collecting every
+/// problem (`check`). A rule that failed while collecting yields null, and
+/// rules that depend on it are skipped.
+const Collector = struct {
+    a: Allocator,
+    problems: ?*std.ArrayList(Problem) = null,
+    diag: ?*Diagnostic = null,
+    item: ?usize = null,
+    failed: bool = false,
 
-    const seller = try parseParty(a, raw.seller, error.MissingSellerName, error.InvalidSellerCountry);
-    const buyer = try parseParty(a, raw.buyer, error.MissingBuyerName, error.InvalidBuyerCountry);
-
-    if (raw.items.len == 0) return error.NoItems;
-    if (raw.items.len > max_lines) return error.TooManyItems;
-    const lines = try a.alloc(Line, raw.items.len);
-    for (raw.items, lines, 0..) |item, *out, i| {
-        out.* = parseLine(a, item) catch |e| {
-            if (diag) |d| d.item = i;
-            return e;
+    fn take(c: *Collector, comptime T: type, r: ParseError!T) ParseError!?T {
+        return r catch |e| {
+            if (e == error.OutOfMemory) return e;
+            const list = c.problems orelse {
+                if (c.diag) |d| d.item = c.item;
+                return e;
+            };
+            try list.append(c.a, .{ .err = e, .item = c.item });
+            c.failed = true;
+            return null;
         };
     }
+};
 
+fn parseWith(a: Allocator, raw: Draft, c: *Collector) ParseError!?Invoice {
+    const number = try c.take([]const u8, requiredText(raw.invoiceNumber, error.MissingInvoiceNumber));
+    const issue_date = try c.take(Date, parseIssueDate(raw.issueDate));
+    const due_date = try c.take(?Date, parseDueDate(raw.dueDate));
+    const currency = try c.take([]const u8, parseCurrency(a, raw.currency));
+    const seller = try parseParty(c, raw.seller, error.MissingSellerName, error.InvalidSellerCountry);
+    const buyer = try parseParty(c, raw.buyer, error.MissingBuyerName, error.InvalidBuyerCountry);
+
+    _ = try c.take(void, itemCount(raw.items.len));
+    const lines = try a.alloc(Line, @min(raw.items.len, max_lines));
+    for (raw.items[0..lines.len], lines, 0..) |item, *out, i| {
+        c.item = i;
+        if (try parseLine(c, item)) |ln| out.* = ln;
+    }
+    c.item = null;
+
+    if (c.failed) return null;
     return .{
-        .number = number,
-        .issue_date = issue_date,
-        .due_date = due_date,
-        .currency = .{ .text = currency },
+        .number = number.?,
+        .issue_date = issue_date.?,
+        .due_date = due_date.?,
+        .currency = .{ .text = currency.? },
         .buyer_reference = optionalText(raw.buyerReference),
         .note = optionalText(raw.note),
-        .seller = seller,
-        .buyer = buyer,
+        .seller = seller.?,
+        .buyer = buyer.?,
         .lines = lines,
         .totals = try computeTotals(a, lines),
     };
+}
+
+fn itemCount(n: usize) ParseError!void {
+    if (n == 0) return error.NoItems;
+    if (n > max_lines) return error.TooManyItems;
+}
+
+fn parseIssueDate(s: []const u8) ParseError!Date {
+    const t = try requiredText(s, error.MissingIssueDate);
+    return Date.parseIso8601(t) orelse error.InvalidIssueDate;
+}
+
+fn parseDueDate(s: []const u8) ParseError!?Date {
+    const t = optionalText(s) orelse return null;
+    return Date.parseIso8601(t) orelse error.InvalidDueDate;
+}
+
+fn parseCurrency(a: Allocator, s: []const u8) ParseError![]const u8 {
+    return (try parseCode(a, optionalText(s) orelse default_currency, 3, 3, false)) orelse error.InvalidCurrency;
 }
 
 /// A sentence for the user; prefix it with the item number from `Diagnostic`.
@@ -275,52 +340,68 @@ pub fn message(e: ParseError) [:0]const u8 {
     };
 }
 
-fn parseParty(a: Allocator, raw: DraftParty, missing_name: ParseError, invalid_country: ParseError) ParseError!Party {
-    const country: ?CountryCode = if (optionalText(raw.country)) |s|
-        .{ .text = (try parseCode(a, s, 2, 2, false)) orelse return invalid_country }
-    else
-        null;
+fn parseParty(c: *Collector, raw: DraftParty, missing_name: ParseError, invalid_country: ParseError) ParseError!?Party {
+    const name = try c.take([]const u8, requiredText(raw.name, missing_name));
+    const country = try c.take(?CountryCode, parseCountry(c.a, raw.country, invalid_country));
     return .{
-        .name = try requiredText(raw.name, missing_name),
+        .name = name orelse return null,
         .street = optionalText(raw.street),
         .zip = optionalText(raw.zip),
         .city = optionalText(raw.city),
-        .country = country,
+        .country = country orelse return null,
         .vat_id = optionalText(raw.vatId),
         .email = optionalText(raw.email),
     };
 }
 
-fn parseLine(a: Allocator, raw: DraftItem) ParseError!Line {
-    const description = try requiredText(raw.description, error.MissingItemDescription);
-    const unit_text = optionalText(raw.unit) orelse default_unit;
-    const unit = (try parseCode(a, unit_text, 2, 3, true)) orelse return error.InvalidUnit;
+fn parseCountry(a: Allocator, s: []const u8, invalid: ParseError) ParseError!?CountryCode {
+    const t = optionalText(s) orelse return null;
+    return .{ .text = (try parseCode(a, t, 2, 2, false)) orelse return invalid };
+}
 
-    const raw_quantity = raw.quantity orelse return error.MissingQuantity;
-    const raw_unit_price = raw.unitPrice orelse return error.MissingUnitPrice;
-    // A missing rate must not default to 0, which would make the line zero-rated (Z).
-    const raw_rate = raw.taxRate orelse return error.MissingTaxRate;
+fn parseLine(c: *Collector, raw: DraftItem) ParseError!?Line {
+    const description = try c.take([]const u8, requiredText(raw.description, error.MissingItemDescription));
+    const unit = try c.take([]const u8, parseUnit(c.a, raw.unit));
+    const quantity = try c.take(Hundredths, parseQuantity(raw.quantity));
+    const unit_price = try c.take(Cents, parseUnitPrice(raw.unitPrice));
+    const rate = try c.take(BasisPoints, parseTaxRate(raw.taxRate));
+    const net = try c.take(Cents, lineNet(quantity orelse return null, unit_price orelse return null));
+    return .{
+        .description = description orelse return null,
+        .quantity = quantity.?,
+        .unit = .{ .text = unit orelse return null },
+        .unit_price = unit_price.?,
+        .rate = rate orelse return null,
+        .net = net orelse return null,
+    };
+}
 
-    const quantity = scaled100(raw_quantity, max_quantity) orelse return error.InvalidQuantity;
+fn parseUnit(a: Allocator, s: []const u8) ParseError![]const u8 {
+    return (try parseCode(a, optionalText(s) orelse default_unit, 2, 3, true)) orelse error.InvalidUnit;
+}
 
+fn parseQuantity(raw: ?f64) ParseError!Hundredths {
+    return scaled100(raw orelse return error.MissingQuantity, max_quantity) orelse error.InvalidQuantity;
+}
+
+fn parseUnitPrice(raw: ?f64) ParseError!Cents {
+    const v = scaled100(raw orelse return error.MissingUnitPrice, max_unit_price) orelse return error.InvalidUnitPrice;
     // EN 16931 BR-27
-    const unit_price = scaled100(raw_unit_price, max_unit_price) orelse return error.InvalidUnitPrice;
-    if (unit_price < 0) return error.InvalidUnitPrice;
+    if (v < 0) return error.InvalidUnitPrice;
+    return v;
+}
 
-    const rate = scaled100(raw_rate, 100) orelse return error.InvalidTaxRate;
-    if (rate < 0) return error.InvalidTaxRate;
+fn parseTaxRate(raw: ?f64) ParseError!BasisPoints {
+    // A missing rate must not default to 0, which would make the line zero-rated (Z).
+    const v = scaled100(raw orelse return error.MissingTaxRate, 100) orelse return error.InvalidTaxRate;
+    if (v < 0) return error.InvalidTaxRate;
+    return @intCast(v);
+}
 
+fn lineNet(quantity: Hundredths, unit_price: Cents) ParseError!Cents {
     const net = divRoundHalfAwayFromZero(@as(i128, quantity) * unit_price, 100);
     if (@abs(net) > max_line_cents) return error.AmountTooLarge;
-
-    return .{
-        .description = description,
-        .quantity = quantity,
-        .unit = .{ .text = unit },
-        .unit_price = unit_price,
-        .rate = @intCast(rate),
-        .net = @intCast(net),
-    };
+    return @intCast(net);
 }
 
 fn computeTotals(a: Allocator, lines: []const Line) Allocator.Error!Totals {
@@ -600,4 +681,42 @@ test "draft round-trips through JSON" {
     const again = try decodeJson(a, try encodeJson(a, draft));
     const inv = try parse(a, again, null);
     try std.testing.expectEqual(@as(Cents, 180159), inv.totals.grand_total);
+}
+
+test "check lists every problem, with the item it belongs to" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const problems = try check(a, try decodeJson(a,
+        \\{ "issueDate": "2024-13-01", "seller": {"country":"Germany"}, "buyer": {"name":"B"}, "items": [
+        \\  {"description":"ok","quantity":1,"unitPrice":1,"taxRate":0},
+        \\  {"unit":"piece","quantity":1,"taxRate":200}
+        \\] }
+    ));
+    const expected = [_]Problem{
+        .{ .err = error.MissingInvoiceNumber },
+        .{ .err = error.InvalidIssueDate },
+        .{ .err = error.MissingSellerName },
+        .{ .err = error.InvalidSellerCountry },
+        .{ .err = error.MissingItemDescription, .item = 1 },
+        .{ .err = error.InvalidUnit, .item = 1 },
+        .{ .err = error.MissingUnitPrice, .item = 1 },
+        .{ .err = error.InvalidTaxRate, .item = 1 },
+    };
+    try std.testing.expectEqualSlices(Problem, &expected, problems);
+    try std.testing.expectEqual(@as(usize, 0), (try check(a, try decodeJson(a, example_json))).len);
+    try std.testing.expectEqualSlices(Problem, &.{.{ .err = error.NoItems }}, try check(a, .{
+        .invoiceNumber = "1",
+        .issueDate = "2024-01-01",
+        .seller = .{ .name = "S" },
+        .buyer = .{ .name = "B" },
+    }));
+}
+
+test "parseItem parses one line on its own" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const line = try parseItem(arena.allocator(), .{ .description = "x", .quantity = 3, .unitPrice = 1.5, .taxRate = 19 });
+    try std.testing.expectEqual(@as(Cents, 450), line.net);
+    try std.testing.expectError(error.MissingQuantity, parseItem(arena.allocator(), .{ .description = "x", .unitPrice = 1, .taxRate = 0 }));
 }
