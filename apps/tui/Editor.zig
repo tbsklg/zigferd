@@ -549,7 +549,7 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!voi
         try self.confirmDiscard(ctx, .new);
     } else if (key.matches('p', .{ .alt = true })) {
         files.saveSellerProfile(self, ctx.io);
-    } else if (key.matches('q', .{ .ctrl = true }) or key.matches('c', .{ .ctrl = true })) {
+    } else if (isQuit(key)) {
         if (self.dirty) try self.openPrompt(ctx, .quit) else ctx.quit = true;
     } else return self.forwardKey(ctx, self.field(self.focus), key);
     ctx.consumeAndRedraw();
@@ -571,6 +571,11 @@ fn sectionKey(key: Key) ?usize {
     return null;
 }
 
+/// Ctrl-C works where Ctrl-Q is taken, e.g. in the VS Code terminal.
+fn isQuit(key: Key) bool {
+    return key.matches('c', .{ .ctrl = true }) or key.matches('q', .{ .ctrl = true });
+}
+
 fn isYes(key: Key) bool {
     return key.matchesAny(&.{ 'y', 'Y', 'j', 'J' }, .{}) or key.matchesAny(&.{ 'y', 'j' }, .{ .shift = true });
 }
@@ -578,7 +583,7 @@ fn isYes(key: Key) bool {
 fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, key: Key) anyerror!void {
     switch (kind) {
         .quit => {
-            if (isYes(key)) {
+            if (isYes(key) or isQuit(key)) {
                 files.deleteRecovery(self, ctx.io);
                 ctx.quit = true;
             } else try self.closePrompt(ctx);
@@ -1323,6 +1328,22 @@ test "quitting with unsaved changes asks first" {
     try std.testing.expect(!h.ctx.quit and h.editor.prompt == null);
     try h.press(ctrl('q'));
     try h.press(char('j'));
+    try std.testing.expect(h.ctx.quit);
+}
+
+test "Ctrl-C quits, twice also with unsaved changes" {
+    var clean = try Harness.init();
+    defer clean.deinit();
+    try clean.press(ctrl('c'));
+    try std.testing.expect(clean.ctx.quit);
+
+    var h = try Harness.init();
+    defer h.deinit();
+    try h.typeText("x");
+    try h.press(ctrl('c'));
+    try std.testing.expect(!h.ctx.quit);
+    try std.testing.expectEqual(PromptKind.quit, h.editor.prompt.?);
+    try h.press(ctrl('c'));
     try std.testing.expect(h.ctx.quit);
 }
 

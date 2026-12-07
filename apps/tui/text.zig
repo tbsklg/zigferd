@@ -54,7 +54,7 @@ pub const item_n: Text = .{ .en = "Item {d}: ", .de = "Position {d}: " };
 pub const prompt_save_pdf: Text = .{ .en = " Write PDF as: ", .de = " PDF speichern als: " };
 pub const prompt_save_json: Text = .{ .en = " Save draft as: ", .de = " Entwurf speichern als: " };
 pub const prompt_open: Text = .{ .en = " Open draft: ", .de = " Entwurf öffnen: " };
-pub const prompt_quit: Text = .{ .en = " The draft has unsaved changes. Quit anyway? (y/n)", .de = " Der Entwurf hat ungespeicherte Änderungen. Trotzdem beenden? (j/n)" };
+pub const prompt_quit: Text = .{ .en = " The draft has unsaved changes. Quit anyway? (y or Ctrl-C / n)", .de = " Ungespeicherte Änderungen im Entwurf. Trotzdem beenden? (j oder Strg-C / n)" };
 pub const prompt_discard: Text = .{ .en = " The draft has unsaved changes. Discard them? (y/n)", .de = " Der Entwurf hat ungespeicherte Änderungen. Verwerfen? (j/n)" };
 pub const prompt_overwrite: Text = .{ .en = " {s} exists. Overwrite? (y/n)", .de = " {s} existiert bereits. Überschreiben? (j/n)" };
 pub const prompt_restore: Text = .{ .en = " An unsaved invoice from an earlier session was found. Restore it? (y/n)", .de = " Eine ungespeicherte Rechnung der letzten Sitzung wurde gefunden. Wiederherstellen? (j/n)" };
@@ -102,7 +102,7 @@ pub const key_help = [_]KeyHelp{
     .{ .key = .{ .en = "Ctrl-P", .de = "Strg-P" }, .what = .{ .en = "write the PDF (and the draft next to it)", .de = "PDF erzeugen (und den Entwurf daneben)" } },
     .{ .key = .{ .en = "Ctrl-O  Alt-N", .de = "Strg-O  Alt-N" }, .what = .{ .en = "open a draft / start a new invoice", .de = "Entwurf öffnen / neue Rechnung" } },
     .{ .key = .{ .en = "Alt-P", .de = "Alt-P" }, .what = .{ .en = "save the seller as profile for new invoices", .de = "Verkäufer als Profil für neue Rechnungen speichern" } },
-    .{ .key = .{ .en = "Ctrl-Q", .de = "Strg-Q" }, .what = .{ .en = "quit", .de = "beenden" } },
+    .{ .key = .{ .en = "Ctrl-C  Ctrl-Q", .de = "Strg-C  Strg-Q" }, .what = .{ .en = "quit (twice: without saving)", .de = "beenden (zweimal: ohne Speichern)" } },
     .{ .key = .{ .en = "← → Home End", .de = "← → Pos1 Ende" }, .what = .{ .en = "move in the field (also Ctrl-A / Ctrl-E, Alt-B / Alt-F)", .de = "im Feld bewegen (auch Strg-A / Strg-E, Alt-B / Alt-F)" } },
     .{ .key = .{ .en = "Ctrl-K Ctrl-U Ctrl-W", .de = "Strg-K Strg-U Strg-W" }, .what = .{ .en = "delete to end / to start / word", .de = "löschen bis Ende / bis Anfang / Wort" } },
 };
@@ -111,7 +111,8 @@ pub const key_help = [_]KeyHelp{
 pub const bar_help = Text{ .en = "F1 help", .de = "F1 Hilfe" };
 pub const bar_save = Text{ .en = "^S save", .de = "^S speichern" };
 pub const bar_pdf = Text{ .en = "^P PDF", .de = "^P PDF" };
-pub const bar_quit = Text{ .en = "^Q quit", .de = "^Q Ende" };
+// ^C, not ^Q: editors such as VS Code keep Ctrl-Q for themselves.
+pub const bar_quit = Text{ .en = "^C quit", .de = "^C Ende" };
 pub const bar_choose = Text{ .en = "^Space suggest", .de = "^Leer Vorschlag" };
 pub const bar_add = Text{ .en = "^N add item", .de = "^N neue Pos." };
 pub const bar_delete = Text{ .en = "^D delete item", .de = "^D Pos. löschen" };

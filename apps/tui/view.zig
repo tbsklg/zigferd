@@ -273,7 +273,7 @@ fn status(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
 /// The keys that matter for the focused field first, as many as fit.
 fn keyBar(e: *Editor, a: Allocator, width: u16) Allocator.Error![]const u8 {
     var entries: std.ArrayList(text.Text) = .empty;
-    try entries.appendSlice(a, &.{ text.bar_help, text.bar_save, text.bar_pdf });
+    try entries.appendSlice(a, &.{ text.bar_help, text.bar_quit, text.bar_save, text.bar_pdf });
     const kind = Editor.fieldAt(e.focus);
     switch (kind) {
         .issue_date, .due_date => try entries.appendSlice(a, &.{ text.bar_choose, text.bar_step }),
@@ -281,7 +281,7 @@ fn keyBar(e: *Editor, a: Allocator, width: u16) Allocator.Error![]const u8 {
         else => {},
     }
     if (e.focus.row >= Editor.items_row) try entries.appendSlice(a, &.{ text.bar_add, text.bar_delete });
-    try entries.appendSlice(a, &.{ text.bar_quit, text.bar_next, text.bar_open });
+    try entries.appendSlice(a, &.{ text.bar_next, text.bar_open });
 
     var out: std.ArrayList(u8) = .empty;
     var used: usize = 0;
@@ -428,7 +428,7 @@ test "draws in 80 columns, with hints, totals and a key bar that fits" {
     try std.testing.expect(screenHas(rows, "Gesamt 1801,59 EUR"));
     try std.testing.expect(screenHas(rows, "HUR = Stunde"));
     try std.testing.expect(screenHas(rows, "F1 Hilfe"));
-    try std.testing.expect(screenHas(rows, "^Q Ende"));
+    try std.testing.expect(screenHas(rows, "^C Ende"));
 
     // An empty line item shows what its cells need.
     try e.clear();
