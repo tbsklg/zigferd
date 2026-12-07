@@ -12,11 +12,20 @@ const Allocator = std.mem.Allocator;
 const model = @import("model.zig");
 const xml = @import("xml.zig");
 const pdf = @import("pdf.zig");
+const profile = @import("profile.zig");
 
 /// Labels, help texts, code lists, messages and number formatting for front
 /// ends, in English and German.
 pub const catalog = @import("catalog.zig");
 pub const Lang = catalog.Lang;
+
+/// Seller, customers and last invoice number kept between invoices.
+pub const Profile = profile.Profile;
+pub const decodeProfile = profile.decodeProfile;
+pub const encodeProfile = profile.encodeProfile;
+pub const rememberCustomer = profile.rememberCustomer;
+pub const findCustomers = profile.findCustomers;
+pub const nextInvoiceNumber = profile.nextInvoiceNumber;
 
 pub const Draft = model.Draft;
 pub const DraftParty = model.DraftParty;
@@ -74,6 +83,7 @@ test {
     std.testing.refAllDecls(@This());
     _ = model;
     _ = catalog;
+    _ = profile;
     _ = xml;
     _ = pdf;
     _ = @import("pdf_builder.zig");

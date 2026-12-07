@@ -29,6 +29,9 @@ front ends over it.
 - `src/catalog.zig`: what front ends show around the fields, in English
   and German: labels, EN 16931 terms, help texts, which fields §14 UStG
   expects, common units and VAT rates, error messages, number formatting.
+- `src/profile.zig`: master data a front end keeps between invoices (seller,
+  customers, last invoice number) as JSON, and the next consecutive invoice
+  number. Storing it is up to the front end.
 - `src/model.zig`: invoice data model, `Draft` → `Invoice` parsing, VAT
   grouping and totals (all amounts in integer cents to avoid float rounding
   surprises).
