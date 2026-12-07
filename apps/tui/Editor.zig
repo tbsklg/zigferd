@@ -1,28 +1,49 @@
 //! The invoice form as a libvaxis `vxfw` widget. libvaxis owns the terminal,
 //! the event loop, text editing (`TextField`), scrolling (`ListView`) and
-//! layout; this file only arranges the fields, maps keys to form actions and
-//! turns the field texts into a `zigferd.Draft`. All checks are done by
-//! `zigferd.parse`.
+//! layout; this file holds the form state and maps keys to form actions.
+//! Field texts become a `zigferd.Draft`; all checks, labels, help texts and
+//! code lists come from the library. Drawing is in `view.zig`, files in
+//! `files.zig`.
 const std = @import("std");
 const vaxis = @import("vaxis");
 const vxfw = vaxis.vxfw;
 const zigferd = @import("zigferd");
+const catalog = zigferd.catalog;
+const text = @import("text.zig");
+const view = @import("view.zig");
+const files = @import("files.zig");
 const Allocator = std.mem.Allocator;
 const Key = vaxis.Key;
 const TextField = vxfw.TextField;
+const Date = zigferd.Date;
+const Lang = zigferd.Lang;
 
 const Editor = @This();
 
 gpa: Allocator,
-header: [header_specs.len]TextField,
-seller: [party_specs.len]TextField,
-buyer: [party_specs.len]TextField,
+lang: Lang = .en,
+/// For prefilling and suggesting dates; the library has no clock.
+today: ?Date = null,
+header: [header_fields.len]TextField,
+seller: [party_len]TextField,
+buyer: [party_len]TextField,
+/// Fields the user has left once; only their problems are shown until
+/// `show_all`.
+header_visited: [header_fields.len]bool = @splat(false),
+seller_visited: [party_len]bool = @splat(false),
+buyer_visited: [party_len]bool = @splat(false),
+/// Show the problems of untouched fields too: after a save attempt, F8 or
+/// loading a draft.
+show_all: bool = false,
 items: std.ArrayList(*ItemRow) = .empty,
 /// Deleted rows are kept until `destroy`: the focus handler may still hold
 /// a widget pointing at them.
 spare: std.ArrayList(*ItemRow) = .empty,
+/// The last deleted line item, for Ctrl-Z.
+undo: ?struct { row: *ItemRow, at: usize } = null,
 focus: Pos = .{ .row = 0 },
 list: vxfw.ListView = .{ .children = .{ .slice = &.{} }, .draw_cursor = false },
+help_open: bool = false,
 /// Changes that are not in a saved draft yet. Writing a PDF saves the draft
 /// next to it; a PDF alone cannot be edited again.
 dirty: bool = false,
@@ -30,81 +51,57 @@ dirty: bool = false,
 unrecovered: bool = false,
 /// Files are read and written relative to this directory.
 dir: std.Io.Dir = .cwd(),
-/// Where unsaved changes are autosaved; null disables autosave.
+/// Where unsaved changes are autosaved; empty disables autosave.
 recovery_path: std.ArrayList(u8) = .empty,
 /// File path without extension that saves default to, e.g. `invoices/RE-1`.
 stem: std.ArrayList(u8) = .empty,
 prompt: ?PromptKind = null,
 /// The save that waits for the answer to `.overwrite`.
 pending_save: SaveKind = .json,
+/// What to do once `.discard` is answered with yes.
+after_discard: enum { new, open } = .new,
 prompt_field: TextField,
 notice: Notice = .{},
-/// The last deleted line item, for Ctrl-Z.
-undo: ?struct { row: *ItemRow, at: usize } = null,
+/// Master data from `profile_path`; strings live in `profile_arena`.
+profile: zigferd.Profile = .{},
+profile_arena: std.heap.ArenaAllocator,
+profile_path: std.ArrayList(u8) = .empty,
+/// Ctrl-Space on the buyer name steps through the customers matching what
+/// was typed before the first press.
+customer_cycle: ?struct { pos: Pos, index: usize } = null,
+customer_prefix: std.ArrayList(u8) = .empty,
 
-const ItemRow = struct { fields: [item_specs.len]TextField };
+pub const ItemRow = struct {
+    fields: [item_fields.len]TextField,
+    visited: [item_fields.len]bool = @splat(false),
+};
 
 pub const Pos = struct { row: usize, col: usize = 0 };
 
-const PromptKind = enum { save_pdf, save_json, quit, overwrite, restore };
-const SaveKind = enum { pdf, json };
+pub const PromptKind = enum { save_pdf, save_json, open, quit, overwrite, restore, discard };
+pub const SaveKind = enum { pdf, json };
 
-const autosave_ms = 3000;
-
-const Notice = struct {
-    buf: [200]u8 = undefined,
+pub const Notice = struct {
+    buf: [300]u8 = undefined,
     len: usize = 0,
     is_error: bool = false,
 };
 
-const Spec = struct { label: []const u8, hint: []const u8 = "", width: u16 = 0 };
+const autosave_ms = 3000;
 
-const header_specs = [_]Spec{
-    .{ .label = "Invoice number", .hint = "required" },
-    .{ .label = "Issue date", .hint = "YYYY-MM-DD" },
-    .{ .label = "Due date", .hint = "YYYY-MM-DD, optional" },
-    .{ .label = "Currency", .hint = "EUR" },
-    .{ .label = "Buyer reference", .hint = "optional" },
-    .{ .label = "Note", .hint = "optional" },
-};
-const H = enum { number, issue_date, due_date, currency, buyer_reference, note };
+pub const header_fields = [_]catalog.Field{ .invoice_number, .issue_date, .due_date, .currency, .buyer_reference, .note };
+pub const H = enum { number, issue_date, due_date, currency, buyer_reference, note };
+pub const party_len = 7;
+pub const seller_fields = [party_len]catalog.Field{ .seller_name, .seller_street, .seller_zip, .seller_city, .seller_country, .seller_vat_id, .seller_email };
+pub const buyer_fields = [party_len]catalog.Field{ .buyer_name, .buyer_street, .buyer_zip, .buyer_city, .buyer_country, .buyer_vat_id, .buyer_email };
+pub const P = enum { name, street, zip, city, country, vat_id, email };
+pub const item_fields = [_]catalog.Field{ .item_description, .item_quantity, .item_unit, .item_unit_price, .item_tax_rate };
+pub const I = enum { description, quantity, unit, unit_price, tax_rate };
 
-const party_specs = [_]Spec{
-    .{ .label = "Name", .hint = "required" },
-    .{ .label = "Street", .hint = "optional" },
-    .{ .label = "ZIP", .hint = "optional" },
-    .{ .label = "City", .hint = "optional" },
-    .{ .label = "Country", .hint = "DE, optional" },
-    .{ .label = "VAT ID", .hint = "optional" },
-    .{ .label = "Email", .hint = "optional" },
-};
-const P = enum { name, street, zip, city, country, vat_id, email };
-
-const item_specs = [_]Spec{
-    .{ .label = "Description", .hint = "required" },
-    .{ .label = "Qty", .hint = "required", .width = 8 },
-    .{ .label = "Unit", .hint = "C62", .width = 5 },
-    .{ .label = "Unit price", .hint = "required", .width = 11 },
-    .{ .label = "VAT %", .hint = "e.g. 19", .width = 6 },
-};
-const I = enum { description, quantity, unit, unit_price, tax_rate };
-
-const seller_row = header_specs.len;
-const buyer_row = seller_row + party_specs.len;
-const items_row = buyer_row + party_specs.len;
-
-const label_width = 20;
-const value_width = 40;
-const net_width = 13;
-
-const color = struct {
-    const field_bg: vaxis.Color = .{ .index = 236 };
-    const focus_bg: vaxis.Color = .{ .index = 24 };
-    const hint: vaxis.Color = .{ .index = 244 };
-    const red: vaxis.Color = .{ .index = 9 };
-    const green: vaxis.Color = .{ .index = 10 };
-    const heading: vaxis.Color = .{ .index = 14 };
-};
+pub const seller_row = header_fields.len;
+pub const buyer_row = seller_row + party_len;
+pub const items_row = buyer_row + party_len;
+pub const section_rows = [_]usize{ 0, seller_row, buyer_row, items_row };
 
 pub fn create(gpa: Allocator) Allocator.Error!*Editor {
     const self = try gpa.create(Editor);
@@ -114,6 +111,7 @@ pub fn create(gpa: Allocator) Allocator.Error!*Editor {
         .seller = undefined,
         .buyer = undefined,
         .prompt_field = .{ .buf = .init(gpa), .userdata = self, .onSubmit = onPromptSubmit },
+        .profile_arena = .init(gpa),
     };
     for (&self.header) |*f| f.* = self.newField();
     for (&self.seller) |*f| f.* = self.newField();
@@ -140,6 +138,9 @@ pub fn destroy(self: *Editor) void {
     self.spare.deinit(gpa);
     self.stem.deinit(gpa);
     self.recovery_path.deinit(gpa);
+    self.profile_path.deinit(gpa);
+    self.customer_prefix.deinit(gpa);
+    self.profile_arena.deinit();
     self.prompt_field.deinit();
     gpa.destroy(self);
 }
@@ -148,62 +149,170 @@ fn newField(self: *Editor) TextField {
     return .{ .buf = .init(self.gpa), .userdata = self, .onChange = onChange };
 }
 
+// ---------------------------------------------------------------- fields
+
+pub fn fieldAt(pos: Pos) catalog.Field {
+    if (pos.row < seller_row) return header_fields[pos.row];
+    if (pos.row < buyer_row) return seller_fields[pos.row - seller_row];
+    if (pos.row < items_row) return buyer_fields[pos.row - buyer_row];
+    return item_fields[pos.col];
+}
+
+pub fn field(self: *Editor, pos: Pos) *TextField {
+    if (pos.row < seller_row) return &self.header[pos.row];
+    if (pos.row < buyer_row) return &self.seller[pos.row - seller_row];
+    if (pos.row < items_row) return &self.buyer[pos.row - buyer_row];
+    return &self.items.items[pos.row - items_row].fields[pos.col];
+}
+
+fn visited(self: *Editor, pos: Pos) *bool {
+    if (pos.row < seller_row) return &self.header_visited[pos.row];
+    if (pos.row < buyer_row) return &self.seller_visited[pos.row - seller_row];
+    if (pos.row < items_row) return &self.buyer_visited[pos.row - buyer_row];
+    return &self.items.items[pos.row - items_row].visited[pos.col];
+}
+
+pub fn rowCount(self: *const Editor) usize {
+    return items_row + self.items.items.len;
+}
+
+fn colCount(row: usize) usize {
+    return if (row >= items_row) item_fields.len else 1;
+}
+
+/// How a number field is shown once the user leaves it.
+pub fn numberStyle(self: *const Editor, f: catalog.Field) ?catalog.NumberStyle {
+    const comma = self.lang == .de;
+    return switch (f) {
+        .item_quantity, .item_tax_rate => .{ .decimal_comma = comma, .min_decimals = 0 },
+        .item_unit_price => .{ .decimal_comma = comma, .min_decimals = 2 },
+        else => null,
+    };
+}
+
+pub fn formatAmount(self: *const Editor, buf: *[32]u8, v: i64, min_decimals: u2) []const u8 {
+    return catalog.formatHundredths(buf, v, .{ .decimal_comma = self.lang == .de, .min_decimals = min_decimals });
+}
+
+pub fn formatDate(self: *const Editor, buf: *[10]u8, d: Date) []const u8 {
+    return switch (self.lang) {
+        .de => d.ddmmyyyy(buf),
+        .en => d.iso8601(buf),
+    };
+}
+
+pub fn value(a: Allocator, f: *const TextField) Allocator.Error![]const u8 {
+    return std.mem.concat(a, u8, &.{ f.buf.firstHalf(), f.buf.secondHalf() });
+}
+
+pub fn setText(f: *TextField, s: []const u8) Allocator.Error!void {
+    f.clearRetainingCapacity();
+    try f.insertSliceAtCursor(s);
+}
+
+fn trim(s: []const u8) []const u8 {
+    return std.mem.trim(u8, s, " \t");
+}
+
 /// Fills the form from a draft. `stem` is the path saves default to.
 pub fn load(self: *Editor, d: zigferd.Draft, stem: []const u8) Allocator.Error!void {
     self.stem.clearRetainingCapacity();
     try self.stem.appendSlice(self.gpa, stem);
     const header_values = [_][]const u8{ d.invoiceNumber, d.issueDate, d.dueDate, d.currency, d.buyerReference, d.note };
-    for (&self.header, header_values) |*f, v| try f.insertSliceAtCursor(v);
+    for (&self.header, header_values) |*f, v| try setText(f, v);
     try loadParty(&self.seller, d.seller);
     try loadParty(&self.buyer, d.buyer);
 
-    if (d.items.len > 0) self.removeItem(0);
+    while (self.items.items.len > 0) self.removeItem(self.items.items.len - 1);
     for (d.items) |item| {
         const r = try self.insertItem(self.items.items.len);
-        var buf: [64]u8 = undefined;
-        try r.fields[@backingInt(I.description)].insertSliceAtCursor(item.description);
-        try r.fields[@backingInt(I.unit)].insertSliceAtCursor(item.unit);
-        try r.fields[@backingInt(I.quantity)].insertSliceAtCursor(fmtNumber(&buf, item.quantity));
-        try r.fields[@backingInt(I.unit_price)].insertSliceAtCursor(fmtNumber(&buf, item.unitPrice));
-        try r.fields[@backingInt(I.tax_rate)].insertSliceAtCursor(fmtNumber(&buf, item.taxRate));
+        var buf: [32]u8 = undefined;
+        try setText(&r.fields[@backingInt(I.description)], item.description);
+        try setText(&r.fields[@backingInt(I.unit)], item.unit);
+        const numbers = [_]struct { I, ?f64 }{ .{ .quantity, item.quantity }, .{ .unit_price, item.unitPrice }, .{ .tax_rate, item.taxRate } };
+        for (numbers) |n| {
+            const v = n[1] orelse continue;
+            const style = self.numberStyle(item_fields[@backingInt(n[0])]).?;
+            const s = if (catalog.toHundredths(v)) |h| catalog.formatHundredths(&buf, h, style) else "";
+            try setText(&r.fields[@backingInt(n[0])], s);
+        }
     }
+    if (self.items.items.len == 0) _ = try self.insertItem(0);
+    // A loaded draft was typed before: show everything that is still wrong.
+    self.show_all = true;
 }
 
-fn loadParty(fields: *[party_specs.len]TextField, p: zigferd.DraftParty) Allocator.Error!void {
+pub fn loadParty(fields: *[party_len]TextField, p: zigferd.DraftParty) Allocator.Error!void {
     const values = [_][]const u8{ p.name, p.street, p.zip, p.city, p.country, p.vatId, p.email };
-    for (fields, values) |*f, v| try f.insertSliceAtCursor(v);
+    for (fields, values) |*f, v| try setText(f, v);
 }
 
-fn fmtNumber(buf: []u8, v: ?f64) []const u8 {
-    return std.fmt.bufPrint(buf, "{d}", .{v orelse return ""}) catch "";
+/// Empties the form: one blank line item, no file.
+pub fn clear(self: *Editor) Allocator.Error!void {
+    for (&self.header) |*f| f.clearRetainingCapacity();
+    for (&self.seller) |*f| f.clearRetainingCapacity();
+    for (&self.buyer) |*f| f.clearRetainingCapacity();
+    self.header_visited = @splat(false);
+    self.seller_visited = @splat(false);
+    self.buyer_visited = @splat(false);
+    while (self.items.items.len > 0) self.removeItem(self.items.items.len - 1);
+    if (self.undo) |u| try self.spare.append(self.gpa, u.row);
+    self.undo = null;
+    _ = try self.insertItem(0);
+    self.stem.clearRetainingCapacity();
+    self.show_all = false;
+    self.focus = .{ .row = 0 };
+    self.list.scroll = .{};
+}
+
+/// Starts a new invoice from the profile: seller, currency, today's date
+/// and the next invoice number. Prefilled values are not changes.
+pub fn prefill(self: *Editor) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const p = self.profile;
+    try loadParty(&self.seller, p.seller);
+    const country = &self.seller[@backingInt(P.country)];
+    if (country.buf.realLength() == 0) try setText(country, "DE");
+    try setText(&self.buyer[@backingInt(P.country)], try value(a, country));
+    try setText(&self.header[@backingInt(H.currency)], if (trim(p.currency).len > 0) p.currency else "EUR");
+    if (self.today) |d| {
+        var buf: [10]u8 = undefined;
+        try setText(&self.header[@backingInt(H.issue_date)], self.formatDate(&buf, d));
+        try setText(&self.header[@backingInt(H.number)], try zigferd.nextInvoiceNumber(a, p.lastInvoiceNumber, d.year));
+    }
+    self.dirty = false;
+    self.unrecovered = false;
 }
 
 // ---------------------------------------------------------------- draft
 
 /// Text as typed; the strings in the result are allocated in `a`.
 pub fn draft(self: *const Editor, a: Allocator) error{ OutOfMemory, NotANumber }!zigferd.Draft {
-    return self.draftWith(a, false);
+    return self.draftWith(a, null);
 }
 
-/// Like `draft`, but a number field that is not a number becomes blank: for
-/// the recovery file, which must be written whatever was typed.
-fn draftLenient(self: *const Editor, a: Allocator) Allocator.Error!zigferd.Draft {
-    return self.draftWith(a, true) catch |e| switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.NotANumber => unreachable,
-    };
-}
-
-fn draftWith(self: *const Editor, a: Allocator, lenient: bool) error{ OutOfMemory, NotANumber }!zigferd.Draft {
+/// Like `draft`, but a number field that is not a number becomes blank and
+/// its position is added to `bad`.
+pub fn draftWith(self: *const Editor, a: Allocator, bad: ?*std.ArrayList(Pos)) error{ OutOfMemory, NotANumber }!zigferd.Draft {
     const items = try a.alloc(zigferd.DraftItem, self.items.items.len);
-    for (self.items.items, items) |r, *out| {
+    for (self.items.items, items, 0..) |r, *out, i| {
         const f = &r.fields;
+        var nums: [3]?f64 = undefined;
+        for ([_]I{ .quantity, .unit_price, .tax_rate }, &nums) |col, *n| {
+            n.* = number(try value(a, &f[@backingInt(col)])) catch blk: {
+                const list = bad orelse return error.NotANumber;
+                try list.append(a, .{ .row = items_row + i, .col = @backingInt(col) });
+                break :blk null;
+            };
+        }
         out.* = .{
             .description = try value(a, &f[@backingInt(I.description)]),
             .unit = try value(a, &f[@backingInt(I.unit)]),
-            .quantity = try numberOr(try value(a, &f[@backingInt(I.quantity)]), lenient),
-            .unitPrice = try numberOr(try value(a, &f[@backingInt(I.unit_price)]), lenient),
-            .taxRate = try numberOr(try value(a, &f[@backingInt(I.tax_rate)]), lenient),
+            .quantity = nums[0],
+            .unitPrice = nums[1],
+            .taxRate = nums[2],
         };
     }
     const h = &self.header;
@@ -220,7 +329,16 @@ fn draftWith(self: *const Editor, a: Allocator, lenient: bool) error{ OutOfMemor
     };
 }
 
-fn party(a: Allocator, f: *const [party_specs.len]TextField) Allocator.Error!zigferd.DraftParty {
+/// The draft even if number fields hold text, for the recovery file.
+pub fn draftLenient(self: *const Editor, a: Allocator) Allocator.Error!zigferd.Draft {
+    var ignored: std.ArrayList(Pos) = .empty;
+    return self.draftWith(a, &ignored) catch |e| switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotANumber => unreachable,
+    };
+}
+
+pub fn party(a: Allocator, f: *const [party_len]TextField) Allocator.Error!zigferd.DraftParty {
     return .{
         .name = try value(a, &f[@backingInt(P.name)]),
         .street = try value(a, &f[@backingInt(P.street)]),
@@ -232,17 +350,9 @@ fn party(a: Allocator, f: *const [party_specs.len]TextField) Allocator.Error!zig
     };
 }
 
-fn value(a: Allocator, f: *const TextField) Allocator.Error![]const u8 {
-    return std.mem.concat(a, u8, &.{ f.buf.firstHalf(), f.buf.secondHalf() });
-}
-
-fn numberOr(s: []const u8, lenient: bool) error{NotANumber}!?f64 {
-    return number(s) catch |e| if (lenient) null else e;
-}
-
 /// Accepts a decimal comma. Blank is null, like an absent JSON field.
 fn number(s: []const u8) error{NotANumber}!?f64 {
-    const t = std.mem.trim(u8, s, " ");
+    const t = trim(s);
     if (t.len == 0) return null;
     var buf: [64]u8 = undefined;
     if (t.len > buf.len) return error.NotANumber;
@@ -252,52 +362,83 @@ fn number(s: []const u8) error{NotANumber}!?f64 {
     return v;
 }
 
-pub const Check = union(enum) {
-    valid: zigferd.Invoice,
-    invalid: struct { at: ?Pos, msg: []const u8 },
+pub const Problem = struct { at: ?Pos, msg: []const u8 };
+
+pub const Check = struct {
+    /// Set once there are no problems.
+    invoice: ?zigferd.Invoice,
+    /// In form order; problems not about one field come last.
+    problems: []const Problem,
+    /// Net amount of each line item that is complete on its own.
+    nets: []const ?zigferd.Cents,
 };
 
 pub fn check(self: *const Editor, a: Allocator) Allocator.Error!Check {
-    const d = self.draft(a) catch |e| switch (e) {
+    var bad: std.ArrayList(Pos) = .empty;
+    const d = self.draftWith(a, &bad) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.NotANumber => return .{ .invalid = .{ .at = try self.firstNonNumber(a), .msg = "Not a number." } },
+        error.NotANumber => unreachable,
     };
-    var diag: zigferd.Diagnostic = .{};
-    const inv = zigferd.parse(a, d, &diag) catch |e| switch (e) {
+    var problems: std.ArrayList(Problem) = .empty;
+    for (bad.items) |p| try problems.append(a, .{ .at = p, .msg = text.not_a_number.in(self.lang) });
+    for (try zigferd.check(a, d)) |p| {
+        const at = problemPos(p);
+        // A field that is not a number is also reported as missing.
+        if (at) |pos| if (containsPos(bad.items, pos)) continue;
+        try problems.append(a, .{ .at = at, .msg = catalog.message(p.err, self.lang) });
+    }
+    std.mem.sort(Problem, problems.items, {}, problemBefore);
+
+    const nets = try a.alloc(?zigferd.Cents, d.items.len);
+    for (d.items, nets) |item, *n| {
+        n.* = if (zigferd.parseItem(a, item)) |ln| ln.net else |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => null,
+        };
+    }
+    const invoice: ?zigferd.Invoice = if (problems.items.len > 0) null else zigferd.parse(a, d, null) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => |pe| return .{ .invalid = .{ .at = errorPos(pe, diag), .msg = zigferd.message(pe) } },
+        else => null,
     };
-    return .{ .valid = inv };
+    return .{ .invoice = invoice, .problems = problems.items, .nets = nets };
 }
 
-fn firstNonNumber(self: *const Editor, a: Allocator) Allocator.Error!?Pos {
-    for (self.items.items, 0..) |r, i| {
-        for ([_]I{ .quantity, .unit_price, .tax_rate }) |f| {
-            _ = number(try value(a, &r.fields[@backingInt(f)])) catch
-                return .{ .row = items_row + i, .col = @backingInt(f) };
-        }
+fn containsPos(list: []const Pos, pos: Pos) bool {
+    for (list) |p| if (std.meta.eql(p, pos)) return true;
+    return false;
+}
+
+fn problemBefore(_: void, x: Problem, y: Problem) bool {
+    const p = x.at orelse return false;
+    const q = y.at orelse return true;
+    return posBefore(p, q);
+}
+
+fn posBefore(p: Pos, q: Pos) bool {
+    return p.row < q.row or (p.row == q.row and p.col < q.col);
+}
+
+fn problemPos(p: zigferd.Problem) ?Pos {
+    const f = catalog.problemField(p.err) orelse return null;
+    if (std.mem.indexOfScalar(catalog.Field, &header_fields, f)) |i| return .{ .row = i };
+    if (std.mem.indexOfScalar(catalog.Field, &seller_fields, f)) |i| return .{ .row = seller_row + i };
+    if (std.mem.indexOfScalar(catalog.Field, &buyer_fields, f)) |i| return .{ .row = buyer_row + i };
+    const col = std.mem.indexOfScalar(catalog.Field, &item_fields, f).?;
+    return .{ .row = items_row + (p.item orelse 0), .col = col };
+}
+
+/// Problems of untouched fields stay hidden until the first save attempt.
+pub fn isShown(self: *Editor, p: Problem) bool {
+    if (self.show_all) return true;
+    const at = p.at orelse return false;
+    return self.visited(at).*;
+}
+
+pub fn shownProblemAt(self: *Editor, chk: Check, pos: Pos) ?Problem {
+    for (chk.problems) |p| {
+        if (p.at) |at| if (std.meta.eql(at, pos) and self.isShown(p)) return p;
     }
     return null;
-}
-
-fn errorPos(e: zigferd.ParseError, diag: zigferd.Diagnostic) ?Pos {
-    const item_row = items_row + (diag.item orelse 0);
-    return switch (e) {
-        error.MissingInvoiceNumber => .{ .row = @backingInt(H.number) },
-        error.MissingIssueDate, error.InvalidIssueDate => .{ .row = @backingInt(H.issue_date) },
-        error.InvalidDueDate => .{ .row = @backingInt(H.due_date) },
-        error.InvalidCurrency => .{ .row = @backingInt(H.currency) },
-        error.MissingSellerName => .{ .row = seller_row + @backingInt(P.name) },
-        error.InvalidSellerCountry => .{ .row = seller_row + @backingInt(P.country) },
-        error.MissingBuyerName => .{ .row = buyer_row + @backingInt(P.name) },
-        error.InvalidBuyerCountry => .{ .row = buyer_row + @backingInt(P.country) },
-        error.MissingItemDescription => .{ .row = item_row, .col = @backingInt(I.description) },
-        error.InvalidUnit => .{ .row = item_row, .col = @backingInt(I.unit) },
-        error.MissingQuantity, error.InvalidQuantity, error.AmountTooLarge => .{ .row = item_row, .col = @backingInt(I.quantity) },
-        error.MissingUnitPrice, error.InvalidUnitPrice => .{ .row = item_row, .col = @backingInt(I.unit_price) },
-        error.MissingTaxRate, error.InvalidTaxRate => .{ .row = item_row, .col = @backingInt(I.tax_rate) },
-        error.NoItems, error.TooManyItems, error.InvalidJson, error.OutOfMemory => null,
-    };
 }
 
 // ---------------------------------------------------------------- events
@@ -311,6 +452,11 @@ pub fn widget(self: *Editor) vxfw.Widget {
     };
 }
 
+fn typeErasedDraw(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+    const self: *Editor = @ptrCast(@alignCast(ptr));
+    return view.draw(self, ctx);
+}
+
 fn typeErasedHandleEvent(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
     const self: *Editor = @ptrCast(@alignCast(ptr));
     switch (event) {
@@ -320,7 +466,7 @@ fn typeErasedHandleEvent(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.E
         },
         .focus_in => try self.setFocus(ctx, self.focus),
         .tick => {
-            self.autosave(ctx.io);
+            files.autosave(self, ctx.io);
             try ctx.tick(autosave_ms, self.widget());
         },
         else => {},
@@ -335,14 +481,38 @@ fn typeErasedCapture(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event
     }
 }
 
+fn isCtrlSpace(key: Key) bool {
+    // Terminals without the kitty keyboard protocol send NUL, i.e. Ctrl-@.
+    return key.matches(Key.space, .{ .ctrl = true }) or key.matches('@', .{ .ctrl = true });
+}
+
+/// The character typed without Ctrl or Alt, if it is one byte.
+fn typedChar(key: Key) ?u8 {
+    if (key.mods.ctrl or key.mods.alt) return null;
+    const t = key.text orelse return null;
+    return if (t.len == 1) t[0] else null;
+}
+
 /// Form-level keys; all other keys go on to the focused `TextField`.
-pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) Allocator.Error!void {
+pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!void {
+    if (self.help_open) {
+        self.help_open = false;
+        return ctx.consumeAndRedraw();
+    }
     if (self.prompt) |kind| return self.capturePromptKey(ctx, kind, key);
     self.notice.len = 0;
-    if (key.matches(Key.tab, .{}) or key.matches(Key.enter, .{})) {
+    if (!isCtrlSpace(key)) self.customer_cycle = null;
+
+    if (key.matches(Key.f1, .{})) {
+        self.help_open = true;
+    } else if (key.matches(Key.tab, .{}) or key.matches(Key.enter, .{})) {
         try self.step(ctx, true);
     } else if (key.matches(Key.tab, .{ .shift = true })) {
         try self.step(ctx, false);
+    } else if (key.matches(Key.up, .{ .alt = true })) {
+        try self.moveItem(ctx, -1);
+    } else if (key.matches(Key.down, .{ .alt = true })) {
+        try self.moveItem(ctx, 1);
     } else if (key.matches(Key.up, .{})) {
         try self.moveRow(ctx, -1);
     } else if (key.matches(Key.down, .{})) {
@@ -351,51 +521,102 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) Allocator.Er
         try self.moveRow(ctx, -10);
     } else if (key.matches(Key.page_down, .{})) {
         try self.moveRow(ctx, 10);
+    } else if (sectionKey(key)) |s| {
+        try self.setFocus(ctx, .{ .row = @min(section_rows[s], self.rowCount() - 1) });
+    } else if (key.matches(Key.f8, .{})) {
+        try self.nextProblem(ctx);
+    } else if (isCtrlSpace(key)) {
+        try self.choose(ctx);
+    } else if (typedChar(key) == '+' and try self.stepDate(1)) {
+        //
+    } else if (typedChar(key) == '-' and try self.stepDate(-1)) {
+        //
     } else if (key.matches('n', .{ .ctrl = true })) {
         try self.addItem(ctx);
     } else if (key.matches('d', .{ .ctrl = true })) {
         try self.deleteItem(ctx);
     } else if (key.matches('z', .{ .ctrl = true })) {
         try self.undoDelete(ctx);
+    } else if (key.matches('c', .{ .alt = true })) {
+        try self.duplicateItem(ctx);
     } else if (key.matches('s', .{ .ctrl = true })) {
+        try self.openPrompt(ctx, .save_json);
+    } else if (key.matches('p', .{ .ctrl = true })) {
         try self.startPdfSave(ctx);
     } else if (key.matches('o', .{ .ctrl = true })) {
-        try self.openPrompt(ctx, .save_json);
+        try self.confirmDiscard(ctx, .open);
+    } else if (key.matches('n', .{ .alt = true })) {
+        try self.confirmDiscard(ctx, .new);
+    } else if (key.matches('p', .{ .alt = true })) {
+        files.saveSellerProfile(self, ctx.io);
     } else if (key.matches('q', .{ .ctrl = true }) or key.matches('c', .{ .ctrl = true })) {
         if (self.dirty) try self.openPrompt(ctx, .quit) else ctx.quit = true;
-    } else return;
+    } else return self.forwardKey(ctx, self.field(self.focus), key);
     ctx.consumeAndRedraw();
+}
+
+/// Hands a key to the field the form has focused. vxfw moves its own focus
+/// only after all queued events, so keys typed right after Tab would
+/// otherwise still reach the previous field.
+fn forwardKey(self: *Editor, ctx: *vxfw.EventContext, f: *TextField, key: Key) anyerror!void {
+    _ = self;
+    try f.handleEvent(ctx, .{ .key_press = key });
+    ctx.consumeAndRedraw();
+}
+
+fn sectionKey(key: Key) ?usize {
+    for ("1234", 0..) |c, i| {
+        if (key.matches(c, .{ .alt = true })) return i;
+    }
+    return null;
 }
 
 fn isYes(key: Key) bool {
     return key.matchesAny(&.{ 'y', 'Y', 'j', 'J' }, .{}) or key.matchesAny(&.{ 'y', 'j' }, .{ .shift = true });
 }
 
-fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, key: Key) Allocator.Error!void {
+fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, key: Key) anyerror!void {
     switch (kind) {
         .quit => {
             if (isYes(key)) {
-                self.deleteRecovery(ctx.io);
+                files.deleteRecovery(self, ctx.io);
                 ctx.quit = true;
             } else try self.closePrompt(ctx);
             ctx.consumeAndRedraw();
         },
         .overwrite => {
             try self.closePrompt(ctx);
-            if (isYes(key)) self.save(ctx.io, self.pending_save) else self.setNotice(false, "Not saved.", .{});
+            if (isYes(key)) files.save(self, ctx.io, self.pending_save) else self.setNotice(false, text.not_saved, .{});
             ctx.consumeAndRedraw();
         },
         .restore => {
             try self.closePrompt(ctx);
-            if (isYes(key)) try self.restoreRecovery(ctx.io) else self.deleteRecovery(ctx.io);
+            if (isYes(key)) try files.restoreRecovery(self, ctx.io) else files.deleteRecovery(self, ctx.io);
             ctx.consumeAndRedraw();
         },
-        // Enter reaches the prompt field, whose `onSubmit` saves.
-        .save_pdf, .save_json => if (key.matches(Key.escape, .{}) or key.mods.ctrl) {
+        .discard => {
+            try self.closePrompt(ctx);
+            if (isYes(key)) {
+                files.deleteRecovery(self, ctx.io);
+                try self.afterDiscard(ctx);
+            }
+            ctx.consumeAndRedraw();
+        },
+        // Enter reaches the prompt field, whose `onSubmit` acts.
+        .save_pdf, .save_json, .open => if (key.matches(Key.escape, .{}) or key.mods.ctrl) {
             try self.closePrompt(ctx);
             ctx.consumeAndRedraw();
-        },
+        } else try self.forwardKey(ctx, &self.prompt_field, key),
     }
+}
+
+/// Focuses a field the user clicked.
+pub fn click(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Error!void {
+    if (self.prompt != null or self.help_open or pos.row >= self.rowCount()) return;
+    self.notice.len = 0;
+    self.customer_cycle = null;
+    try self.setFocus(ctx, pos);
+    ctx.consumeAndRedraw();
 }
 
 fn onChange(ptr: ?*anyopaque, _: *vxfw.EventContext, _: []const u8) anyerror!void {
@@ -403,59 +624,78 @@ fn onChange(ptr: ?*anyopaque, _: *vxfw.EventContext, _: []const u8) anyerror!voi
     self.markChanged();
 }
 
-fn markChanged(self: *Editor) void {
+pub fn markChanged(self: *Editor) void {
     self.dirty = true;
     self.unrecovered = true;
 }
 
 fn onPromptSubmit(ptr: ?*anyopaque, ctx: *vxfw.EventContext, input: []const u8) anyerror!void {
     const self: *Editor = @ptrCast(@alignCast(ptr.?));
-    const path = std.mem.trim(u8, input, " ");
+    const path = trim(input);
     if (path.len == 0) return;
-    const save_kind: SaveKind = switch (self.prompt.?) {
+    const kind = self.prompt.?;
+    try self.closePrompt(ctx);
+    const save_kind: SaveKind = switch (kind) {
         .save_pdf => .pdf,
         .save_json => .json,
+        .open => return files.open(self, ctx.io, path),
         else => unreachable,
     };
     self.stem.clearRetainingCapacity();
     try self.stem.appendSlice(self.gpa, stripExtension(path));
-    try self.closePrompt(ctx);
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
-    if (try self.targetExists(arena.allocator(), ctx.io, save_kind)) |existing| {
+    if (try files.targetExists(self, arena.allocator(), ctx.io, save_kind)) |existing| {
         self.pending_save = save_kind;
         self.prompt = .overwrite;
-        self.setNotice(false, "{s} exists.", .{existing});
-    } else self.save(ctx.io, save_kind);
+        self.setNoticeText(false, existing);
+    } else files.save(self, ctx.io, save_kind);
 }
 
-/// Opens the PDF save prompt only for a valid invoice; otherwise shows why
-/// and focuses the field to fix.
+/// Opens the PDF save prompt only for a complete invoice; otherwise shows
+/// all problems and focuses the first.
 fn startPdfSave(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
-    switch (try self.check(arena.allocator())) {
-        .valid => try self.openPrompt(ctx, .save_pdf),
-        .invalid => |e| {
-            self.setNotice(true, "Not saved: {s}{s}", .{ try location(arena.allocator(), e.at), e.msg });
-            if (e.at) |at| try self.setFocus(ctx, at);
-        },
-    }
+    const a = arena.allocator();
+    const chk = try self.check(a);
+    if (chk.problems.len == 0) return self.openPrompt(ctx, .save_pdf);
+    self.show_all = true;
+    const first = chk.problems[0];
+    self.setNotice(true, text.not_saved_because, .{ try self.location(a, first.at), first.msg });
+    if (first.at) |at| try self.setFocus(ctx, at);
 }
 
-fn openPrompt(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind) Allocator.Error!void {
+/// "Buyer Name: " or "Item 2 Unit price: ", for messages about a field.
+pub fn location(self: *const Editor, a: Allocator, at: ?Pos) Allocator.Error![]const u8 {
+    const pos = at orelse return "";
+    const label = catalog.fieldInfo(fieldAt(pos)).label.in(self.lang);
+    if (pos.row < seller_row) return std.fmt.allocPrint(a, "{s}: ", .{label});
+    if (pos.row < items_row) {
+        const section = if (pos.row < buyer_row) text.section_seller else text.section_buyer;
+        return std.fmt.allocPrint(a, "{s} {s}: ", .{ section.in(self.lang), label });
+    }
+    return std.fmt.allocPrint(a, "{s}{s}: ", .{ try text.print(a, self.lang, text.item_n, .{pos.row - items_row + 1}), label });
+}
+
+pub fn openPrompt(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind) Allocator.Error!void {
     self.prompt = kind;
-    if (kind != .save_pdf and kind != .save_json) return;
+    const ext = switch (kind) {
+        .save_pdf => ".pdf",
+        .save_json, .open => ".json",
+        else => return,
+    };
     self.prompt_field.clearRetainingCapacity();
     if (self.stem.items.len > 0) {
         try self.prompt_field.insertSliceAtCursor(self.stem.items);
-    } else {
+        try self.prompt_field.insertSliceAtCursor(ext);
+    } else if (kind != .open) {
         var arena = std.heap.ArenaAllocator.init(self.gpa);
         defer arena.deinit();
         const number_text = try value(arena.allocator(), &self.header[@backingInt(H.number)]);
         try self.prompt_field.insertSliceAtCursor(try fileName(arena.allocator(), number_text));
+        try self.prompt_field.insertSliceAtCursor(ext);
     }
-    try self.prompt_field.insertSliceAtCursor(if (kind == .save_pdf) ".pdf" else ".json");
     try ctx.requestFocus(self.prompt_field.widget());
 }
 
@@ -464,8 +704,27 @@ fn closePrompt(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     try self.setFocus(ctx, self.focus);
 }
 
+fn confirmDiscard(self: *Editor, ctx: *vxfw.EventContext, then: @FieldType(Editor, "after_discard")) Allocator.Error!void {
+    self.after_discard = then;
+    if (self.dirty) {
+        self.prompt = .discard;
+    } else try self.afterDiscard(ctx);
+}
+
+fn afterDiscard(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+    switch (self.after_discard) {
+        .open => try self.openPrompt(ctx, .open),
+        .new => {
+            try self.clear();
+            try self.prefill();
+            self.setNotice(false, text.new_invoice, .{});
+            try self.setFocus(ctx, .{ .row = 0 });
+        },
+    }
+}
+
 fn fileName(a: Allocator, number_text: []const u8) Allocator.Error![]const u8 {
-    const t = std.mem.trim(u8, number_text, " ");
+    const t = trim(number_text);
     if (t.len == 0) return "invoice";
     const out = try a.dupe(u8, t);
     for (out) |*c| {
@@ -474,164 +733,31 @@ fn fileName(a: Allocator, number_text: []const u8) Allocator.Error![]const u8 {
     return out;
 }
 
-fn stripExtension(path: []const u8) []const u8 {
+pub fn stripExtension(path: []const u8) []const u8 {
     for ([_][]const u8{ ".pdf", ".json" }) |ext| {
         if (std.mem.endsWith(u8, path, ext)) return path[0 .. path.len - ext.len];
     }
     return path;
 }
 
-fn setNotice(self: *Editor, is_error: bool, comptime fmt: []const u8, args: anytype) void {
-    const s = std.fmt.bufPrint(&self.notice.buf, fmt, args) catch blk: {
-        @memcpy(self.notice.buf[self.notice.buf.len - 3 ..], "...");
-        break :blk self.notice.buf[0..];
-    };
-    self.notice = .{ .buf = self.notice.buf, .len = s.len, .is_error = is_error };
+pub fn setNotice(self: *Editor, is_error: bool, comptime t: text.Text, args: anytype) void {
+    const s = text.bufPrint(&self.notice.buf, self.lang, t, args);
+    self.notice.len = s.len;
+    self.notice.is_error = is_error;
 }
 
-/// The files a save writes: the PDF also writes the draft next to it, so
-/// the invoice stays editable.
-fn savePaths(self: *const Editor, a: Allocator, kind: SaveKind) Allocator.Error![]const []const u8 {
-    const json = try std.mem.concat(a, u8, &.{ self.stem.items, ".json" });
-    return switch (kind) {
-        .json => a.dupe([]const u8, &.{json}),
-        .pdf => a.dupe([]const u8, &.{ try std.mem.concat(a, u8, &.{ self.stem.items, ".pdf" }), json }),
-    };
-}
-
-/// The first file the save would overwrite, as a name for the prompt.
-fn targetExists(self: *Editor, a: Allocator, io: std.Io, kind: SaveKind) Allocator.Error!?[]const u8 {
-    for (try self.savePaths(a, kind)) |p| {
-        self.dir.access(io, p, .{}) catch continue;
-        return p;
-    }
-    return null;
-}
-
-fn save(self: *Editor, io: std.Io, kind: SaveKind) void {
-    var arena = std.heap.ArenaAllocator.init(self.gpa);
-    defer arena.deinit();
-    self.saveIn(arena.allocator(), io, kind) catch |e| switch (e) {
-        error.OutOfMemory => self.setNotice(true, "Out of memory.", .{}),
-        error.NotANumber => self.setNotice(true, "Not saved: a number field is not a number.", .{}),
-        error.Invalid, error.WriteFailed => {},
-    };
-}
-
-fn saveIn(self: *Editor, a: Allocator, io: std.Io, kind: SaveKind) error{ OutOfMemory, NotANumber, Invalid, WriteFailed }!void {
-    const paths = try self.savePaths(a, kind);
-    const d = try self.draft(a);
-    if (kind == .pdf) {
-        const inv = switch (try self.check(a)) {
-            .valid => |inv| inv,
-            .invalid => |e| {
-                self.setNotice(true, "Not saved: {s}", .{e.msg});
-                return error.Invalid;
-            },
-        };
-        try self.writeFile(io, paths[0], try zigferd.renderPdf(a, inv));
-    }
-    try self.writeFile(io, paths[paths.len - 1], try zigferd.encodeJson(a, d));
-    self.dirty = false;
-    self.deleteRecovery(io);
-    switch (kind) {
-        .pdf => self.setNotice(false, "Wrote {s} and {s}.", .{ paths[0], paths[1] }),
-        .json => self.setNotice(false, "Wrote {s}.", .{paths[0]}),
-    }
-}
-
-fn writeFile(self: *Editor, io: std.Io, path: []const u8, data: []const u8) error{WriteFailed}!void {
-    self.dir.writeFile(io, .{ .sub_path = path, .data = data }) catch |e| {
-        self.setNotice(true, "Could not write {s}: {s}", .{ path, @errorName(e) });
-        return error.WriteFailed;
-    };
-}
-
-// ---------------------------------------------------------------- recovery
-
-/// Enables autosave to `path`. If a recovery file from an earlier session
-/// exists, asks whether to restore it.
-pub fn setRecoveryPath(self: *Editor, io: std.Io, path: []const u8, offer_restore: bool) Allocator.Error!void {
-    self.recovery_path.clearRetainingCapacity();
-    try self.recovery_path.appendSlice(self.gpa, path);
-    if (!offer_restore) return;
-    self.dir.access(io, path, .{}) catch return;
-    self.prompt = .restore;
-}
-
-fn autosave(self: *Editor, io: std.Io) void {
-    if (!self.unrecovered or self.recovery_path.items.len == 0) return;
-    var arena = std.heap.ArenaAllocator.init(self.gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const path = self.recovery_path.items;
-    const json = zigferd.encodeJson(a, self.draftLenient(a) catch return) catch return;
-    if (std.fs.path.dirname(path)) |d| self.dir.createDirPath(io, d) catch return;
-    self.dir.writeFile(io, .{ .sub_path = path, .data = json }) catch return;
-    self.unrecovered = false;
-}
-
-fn deleteRecovery(self: *Editor, io: std.Io) void {
-    self.unrecovered = false;
-    if (self.recovery_path.items.len == 0) return;
-    self.dir.deleteFile(io, self.recovery_path.items) catch {};
-}
-
-fn restoreRecovery(self: *Editor, io: std.Io) Allocator.Error!void {
-    var arena = std.heap.ArenaAllocator.init(self.gpa);
-    defer arena.deinit();
-    const a = arena.allocator();
-    const json = self.dir.readFileAlloc(io, self.recovery_path.items, a, .limited(16 * 1024 * 1024)) catch |e|
-        return self.setNotice(true, "Could not read the recovery file: {s}", .{@errorName(e)});
-    const d = zigferd.decodeJson(a, json) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => return self.setNotice(true, "The recovery file is damaged.", .{}),
-    };
-    try self.clear();
-    try self.load(d, "");
-    self.markChanged();
-    self.setNotice(false, "Restored the unsaved invoice.", .{});
-}
-
-/// Empties the form: one blank line item, no file.
-fn clear(self: *Editor) Allocator.Error!void {
-    for (&self.header) |*f| f.clearRetainingCapacity();
-    for (&self.seller) |*f| f.clearRetainingCapacity();
-    for (&self.buyer) |*f| f.clearRetainingCapacity();
-    while (self.items.items.len > 0) self.removeItem(self.items.items.len - 1);
-    if (self.undo) |u| try self.spare.append(self.gpa, u.row);
-    self.undo = null;
-    _ = try self.insertItem(0);
-    self.stem.clearRetainingCapacity();
-    self.focus = .{ .row = 0 };
+fn setNoticeText(self: *Editor, is_error: bool, s: []const u8) void {
+    const n = @min(s.len, self.notice.buf.len);
+    @memcpy(self.notice.buf[0..n], s[0..n]);
+    self.notice.len = n;
+    self.notice.is_error = is_error;
 }
 
 // ---------------------------------------------------------------- focus
 
-fn rowCount(self: *const Editor) usize {
-    return items_row + self.items.items.len;
-}
-
-fn colCount(row: usize) usize {
-    return if (row >= items_row) item_specs.len else 1;
-}
-
-fn field(self: *Editor, pos: Pos) *TextField {
-    if (pos.row < seller_row) return &self.header[pos.row];
-    if (pos.row < buyer_row) return &self.seller[pos.row - seller_row];
-    if (pos.row < items_row) return &self.buyer[pos.row - buyer_row];
-    return &self.items.items[pos.row - items_row].fields[pos.col];
-}
-
-/// Index into the `ListView` lines built by `lines`.
-fn lineOf(row: usize) u32 {
-    // Each section before `row` adds a heading and a blank line; items add a column header.
-    const sections: usize = if (row < seller_row) 0 else if (row < buyer_row) 1 else if (row < items_row) 2 else 3;
-    const column_header: usize = if (row >= items_row) 1 else 0;
-    return @intCast(row + 1 + 2 * sections + column_header);
-}
-
-fn setFocus(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Error!void {
+/// Leaving a field marks it visited and tidies its text.
+pub fn setFocus(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Error!void {
+    if (!std.meta.eql(pos, self.focus) and self.focus.row < self.rowCount()) try self.leave(self.focus);
     self.focus = pos;
     try ctx.requestFocus(self.field(pos).widget());
     // Keep the line above (often the section heading) in view too.
@@ -641,6 +767,36 @@ fn setFocus(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Error!vo
         self.list.scroll.top = line -| 1;
         self.list.scroll.offset = 0;
     } else self.list.ensureScroll();
+}
+
+/// Index into the `ListView` lines built by `view.lines`.
+pub fn lineOf(row: usize) u32 {
+    // Each section before `row` adds a heading and a blank line; items add a column header.
+    const sections: usize = if (row < seller_row) 0 else if (row < buyer_row) 1 else if (row < items_row) 2 else 3;
+    const column_header: usize = if (row >= items_row) 1 else 0;
+    return @intCast(row + 1 + 2 * sections + column_header);
+}
+
+fn leave(self: *Editor, pos: Pos) Allocator.Error!void {
+    self.visited(pos).* = true;
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const f = self.field(pos);
+    const t = trim(try value(arena.allocator(), f));
+    if (t.len == 0) return;
+    var buf: [32]u8 = undefined;
+    const kind = fieldAt(pos);
+    const tidy: ?[]const u8 = switch (kind) {
+        .issue_date, .due_date => if (Date.parseInput(t)) |d| self.formatDate(buf[0..10], d) else null,
+        .currency, .seller_country, .buyer_country, .item_unit => if (t.len <= buf.len) std.ascii.upperString(&buf, t) else null,
+        .item_quantity, .item_unit_price, .item_tax_rate => blk: {
+            const v = (number(t) catch null) orelse break :blk null;
+            const h = catalog.toHundredths(v) orelse break :blk null;
+            break :blk catalog.formatHundredths(&buf, h, self.numberStyle(kind).?);
+        },
+        else => null,
+    };
+    if (tidy) |s| if (!std.mem.eql(u8, s, t)) try setText(f, s);
 }
 
 fn step(self: *Editor, ctx: *vxfw.EventContext, forward: bool) Allocator.Error!void {
@@ -669,14 +825,136 @@ fn moveRow(self: *Editor, ctx: *vxfw.EventContext, delta: isize) Allocator.Error
     try self.setFocus(ctx, .{ .row = row, .col = col });
 }
 
-fn insertItem(self: *Editor, at: usize) Allocator.Error!*ItemRow {
+/// Shows all problems and focuses the next one after the focused field.
+fn nextProblem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const chk = try self.check(arena.allocator());
+    self.show_all = true;
+    if (chk.problems.len == 0) return self.setNotice(false, text.no_problems, .{});
+    var target = chk.problems[0];
+    for (chk.problems) |p| {
+        const at = p.at orelse continue;
+        if (posBefore(self.focus, at)) {
+            target = p;
+            break;
+        }
+    }
+    if (target.at) |at| try self.setFocus(ctx, at) else self.setNoticeText(true, target.msg);
+}
+
+// ---------------------------------------------------------------- suggestions
+
+/// Ctrl-Space: put the next suggestion for the focused field into it.
+fn choose(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const pos = self.focus;
+    const f = self.field(pos);
+    const current = trim(try value(a, f));
+    var buf: [10]u8 = undefined;
+    const choice: []const u8 = switch (fieldAt(pos)) {
+        .invoice_number => try zigferd.nextInvoiceNumber(a, self.profile.lastInvoiceNumber, if (self.today) |d| d.year else 2000),
+        .issue_date => self.formatDate(&buf, self.today orelse return),
+        .due_date => cycle(current, &.{ "+14", "+30", "+7", "" }),
+        .currency => "EUR",
+        .seller_country, .buyer_country => "DE",
+        .note => cycle(current, try self.paymentTexts(a)),
+        .item_unit => blk: {
+            var codes: [catalog.units.len][]const u8 = undefined;
+            for (catalog.units, &codes) |u, *c| c.* = u.code;
+            break :blk cycle(current, &codes);
+        },
+        .item_tax_rate => cycle(current, &catalog.vat_rates),
+        .buyer_name => return self.chooseCustomer(ctx, current),
+        else => return self.setNotice(false, text.no_choices, .{}),
+    };
+    if (std.mem.eql(u8, choice, current)) return;
+    try setText(f, choice);
+    self.markChanged();
+}
+
+/// The entry after `current` in `choices`, or the first.
+fn cycle(current: []const u8, choices: []const []const u8) []const u8 {
+    for (choices, 0..) |c, i| {
+        if (std.ascii.eqlIgnoreCase(c, current)) return choices[(i + 1) % choices.len];
+    }
+    return choices[0];
+}
+
+/// Payment terms for the note, from the due date.
+fn paymentTexts(self: *Editor, a: Allocator) Allocator.Error![]const []const u8 {
+    const issue = try value(a, &self.header[@backingInt(H.issue_date)]);
+    const due = trim(try value(a, &self.header[@backingInt(H.due_date)]));
+    var out: std.ArrayList([]const u8) = .empty;
+    if (due.len > 1 and due[0] == '+') {
+        if (std.fmt.parseUnsigned(u16, due[1..], 10)) |days| {
+            try out.append(a, try text.print(a, self.lang, text.payment_within, .{days}));
+        } else |_| {}
+    }
+    if (zigferd.resolveDueDate(issue, due)) |d| {
+        var buf: [10]u8 = undefined;
+        try out.append(a, try text.print(a, self.lang, text.payment_until, .{self.formatDate(&buf, d)}));
+    }
+    for ([_]u16{ 14, 30 }) |days| try out.append(a, try text.print(a, self.lang, text.payment_within, .{days}));
+    return out.items;
+}
+
+fn chooseCustomer(self: *Editor, ctx: *vxfw.EventContext, current: []const u8) Allocator.Error!void {
+    _ = ctx;
+    var index: usize = 0;
+    if (self.customer_cycle) |c| if (std.meta.eql(c.pos, self.focus)) {
+        index = c.index + 1;
+    };
+    if (index == 0) {
+        self.customer_prefix.clearRetainingCapacity();
+        try self.customer_prefix.appendSlice(self.gpa, current);
+    }
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const matches = try zigferd.findCustomers(arena.allocator(), self.profile.customers, self.customer_prefix.items);
+    if (matches.len == 0) return self.setNotice(false, text.no_customers, .{});
+    try loadParty(&self.buyer, matches[index % matches.len]);
+    self.customer_cycle = .{ .pos = self.focus, .index = index };
+    self.markChanged();
+}
+
+/// `+` / `-` in a date field: one day later / earlier. False if the field
+/// holds no date, so the key is typed instead.
+fn stepDate(self: *Editor, delta: i32) Allocator.Error!bool {
+    const kind = fieldAt(self.focus);
+    if (kind != .issue_date and kind != .due_date) return false;
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const f = self.field(self.focus);
+    const t = trim(try value(arena.allocator(), f));
+    var buf: [10]u8 = undefined;
+    const next: []const u8 = if (kind == .due_date and t.len > 1 and t[0] == '+') blk: {
+        const days = std.fmt.parseUnsigned(u16, t[1..], 10) catch return false;
+        const n: i32 = @max(0, @as(i32, days) + delta);
+        break :blk try std.fmt.allocPrint(arena.allocator(), "+{d}", .{n});
+    } else blk: {
+        const d = Date.parseInput(t) orelse return false;
+        break :blk self.formatDate(&buf, d.addDays(delta) orelse return true);
+    };
+    try setText(f, next);
+    self.markChanged();
+    return true;
+}
+
+// ---------------------------------------------------------------- items
+
+pub fn insertItem(self: *Editor, at: usize) Allocator.Error!*ItemRow {
     const r = self.spare.pop() orelse blk: {
         const r = try self.gpa.create(ItemRow);
+        r.* = .{ .fields = undefined };
         for (&r.fields) |*f| f.* = self.newField();
         break :blk r;
     };
     errdefer self.spare.append(self.gpa, r) catch {};
     for (&r.fields) |*f| f.clearRetainingCapacity();
+    r.visited = @splat(false);
     try self.items.insert(self.gpa, at, r);
     return r;
 }
@@ -691,7 +969,14 @@ fn removeItem(self: *Editor, i: usize) void {
 
 fn addItem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     const at = if (self.focus.row >= items_row) self.focus.row - items_row + 1 else self.items.items.len;
-    _ = try self.insertItem(at);
+    const r = try self.insertItem(at);
+    // New lines usually share the VAT rate of the line above.
+    if (at > 0) {
+        var arena = std.heap.ArenaAllocator.init(self.gpa);
+        defer arena.deinit();
+        const above = &self.items.items[at - 1].fields[@backingInt(I.tax_rate)];
+        try setText(&r.fields[@backingInt(I.tax_rate)], try value(arena.allocator(), above));
+    }
     self.markChanged();
     try self.setFocus(ctx, .{ .row = items_row + at });
 }
@@ -702,8 +987,11 @@ fn deleteItem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     if (self.undo) |u| try self.spare.append(self.gpa, u.row);
     self.undo = .{ .row = self.items.orderedRemove(at), .at = at };
     self.markChanged();
-    self.setNotice(false, "Deleted item {d}. Ctrl-Z restores it.", .{at + 1});
-    try self.setFocus(ctx, .{ .row = @min(self.focus.row, self.rowCount() - 1), .col = self.focus.col });
+    self.setNotice(false, text.deleted_item, .{at + 1});
+    // The focused row is gone: do not tidy whatever moved into its place.
+    self.focus = .{ .row = @min(self.focus.row, self.rowCount() - 1), .col = self.focus.col };
+    if (self.focus.row < items_row) self.focus.col = 0;
+    try self.setFocus(ctx, self.focus);
 }
 
 fn undoDelete(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
@@ -712,211 +1000,32 @@ fn undoDelete(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     try self.items.insert(self.gpa, at, u.row);
     self.undo = null;
     self.markChanged();
-    try self.setFocus(ctx, .{ .row = items_row + at, .col = self.focus.col });
+    self.focus = .{ .row = items_row + at, .col = if (self.focus.row >= items_row) self.focus.col else 0 };
+    try self.setFocus(ctx, self.focus);
 }
 
-// ---------------------------------------------------------------- drawing
-
-fn typeErasedDraw(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    const self: *Editor = @ptrCast(@alignCast(ptr));
-    return self.draw(ctx);
+fn moveItem(self: *Editor, ctx: *vxfw.EventContext, delta: isize) Allocator.Error!void {
+    if (self.focus.row < items_row) return;
+    const i = self.focus.row - items_row;
+    const j = @as(isize, @intCast(i)) + delta;
+    if (j < 0 or j >= self.items.items.len) return;
+    const ju: usize = @intCast(j);
+    try self.leave(self.focus);
+    std.mem.swap(*ItemRow, &self.items.items[i], &self.items.items[ju]);
+    self.markChanged();
+    self.focus = .{ .row = items_row + ju, .col = self.focus.col };
+    try self.setFocus(ctx, self.focus);
 }
 
-pub fn draw(self: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
-    const a = ctx.arena;
-    const max = ctx.max.size();
-    if (max.height < 6 or max.width < 40) {
-        const small: vxfw.Text = .{ .text = "Terminal too small." };
-        return small.draw(ctx);
-    }
-    const chk = try self.check(a);
-
-    self.list.children = .{ .slice = try self.lines(a, chk) };
-    self.list.item_count = null;
-
-    var title: std.ArrayList(u8) = .empty;
-    try title.appendSlice(a, " zigferd · ZUGFeRD / Factur-X invoice");
-    if (self.stem.items.len > 0) try title.print(a, " · {s}", .{self.stem.items});
-    if (self.dirty) try title.appendSlice(a, " *");
-
-    const bars: vaxis.Style = .{ .reverse = true };
-    const rows = [_]struct { widget: vxfw.Widget, row: u16, height: u16 }{
-        .{ .widget = try text(a, title.items, bars), .row = 0, .height = 1 },
-        .{ .widget = self.list.widget(), .row = 1, .height = max.height - 4 },
-        .{ .widget = try self.totals(a, chk), .row = max.height - 3, .height = 1 },
-        .{ .widget = try self.status(a, chk), .row = max.height - 2, .height = 1 },
-        .{ .widget = try text(a, " Tab/↑↓ move · ^N add item · ^D delete item · ^S save PDF · ^O save JSON draft · ^Q quit", bars), .row = max.height - 1, .height = 1 },
-    };
-    const children = try a.alloc(vxfw.SubSurface, rows.len);
-    for (rows, children) |r, *child| {
-        const size: vxfw.Size = .{ .width = max.width, .height = r.height };
-        child.* = .{
-            .origin = .{ .row = r.row, .col = 0 },
-            .surface = try r.widget.draw(ctx.withConstraints(size, .fromSize(size))),
-        };
-    }
-    return .{ .size = max, .widget = self.widget(), .buffer = &.{}, .children = children };
-}
-
-fn lines(self: *Editor, a: Allocator, chk: Check) Allocator.Error![]const vxfw.Widget {
-    var out: std.ArrayList(vxfw.Widget) = .empty;
-    const sections = [_]struct { title: []const u8, first: usize, specs: []const Spec }{
-        .{ .title = "Invoice", .first = 0, .specs = &header_specs },
-        .{ .title = "Seller", .first = seller_row, .specs = &party_specs },
-        .{ .title = "Buyer", .first = buyer_row, .specs = &party_specs },
-    };
-    for (sections) |sec| {
-        try out.append(a, try heading(a, sec.title));
-        for (sec.specs, 0..) |spec, i| {
-            const row = sec.first + i;
-            try out.append(a, try flexRow(a, &.{
-                .init(try sized(a, try text(a, try std.fmt.allocPrint(a, "   {s}", .{spec.label}), .{}), label_width), 0),
-                .init(try sized(a, try self.cell(a, .{ .row = row }, spec.hint, chk), value_width), 0),
-                .init(try text(a, "", .{}), 1),
-            }));
-        }
-        try out.append(a, try text(a, " ", .{}));
-    }
-
-    try out.append(a, try heading(a, "Items"));
-    const dim: vaxis.Style = .{ .fg = color.hint };
-    var header: std.ArrayList(vxfw.FlexItem) = .empty;
-    try header.append(a, .init(try sized(a, try text(a, "   #", dim), 6), 0));
-    for (item_specs, 0..) |spec, c| {
-        const label = try text(a, spec.label, dim);
-        try header.append(a, if (c == 0) .init(label, 1) else .init(try sized(a, label, spec.width + 1), 0));
-    }
-    try header.append(a, .init(try sized(a, try textAligned(a, "Net", dim, .right), net_width), 0));
-    try out.append(a, try flexRow(a, header.items));
-
-    for (self.items.items, 0..) |_, i| {
-        const row = items_row + i;
-        var cells: std.ArrayList(vxfw.FlexItem) = .empty;
-        try cells.append(a, .init(try sized(a, try text(a, try std.fmt.allocPrint(a, "   {d:>2}", .{i + 1}), .{}), 6), 0));
-        for (item_specs, 0..) |spec, c| {
-            const cell_widget = try self.cell(a, .{ .row = row, .col = c }, spec.hint, chk);
-            if (c == 0) {
-                try cells.append(a, .init(try sized(a, cell_widget, 0), 1));
-            } else {
-                try cells.append(a, .init(try text(a, " ", .{}), 0));
-                try cells.append(a, .init(try sized(a, cell_widget, spec.width), 0));
-            }
-        }
-        const net = switch (chk) {
-            .valid => |inv| try zigferd.formatFixed2(a, inv.lines[i].net),
-            .invalid => "",
-        };
-        try cells.append(a, .init(try sized(a, try textAligned(a, net, .{}, .right), net_width), 0));
-        try out.append(a, try flexRow(a, cells.items));
-    }
-    if (self.items.items.len == 0) try out.append(a, try text(a, "   No items. Press Ctrl-N to add one.", dim));
-    return out.items;
-}
-
-/// The field's `TextField`, or its hint while it is empty and not focused.
-fn cell(self: *Editor, a: Allocator, pos: Pos, hint: []const u8, chk: Check) Allocator.Error!vxfw.Widget {
-    const f = self.field(pos);
-    const focused = self.prompt == null and std.meta.eql(pos, self.focus);
-    const bad = if (errorAt(chk)) |e| std.meta.eql(e, pos) else false;
-    var style: vaxis.Style = .{ .bg = if (focused) color.focus_bg else color.field_bg };
-    if (bad) style.fg = color.red;
-    f.style = style;
-    if (focused or f.buf.realLength() > 0) return f.widget();
-    return text(a, hint, .{ .bg = style.bg, .fg = if (bad) color.red else color.hint });
-}
-
-fn errorAt(chk: Check) ?Pos {
-    return switch (chk) {
-        .valid => null,
-        .invalid => |inv| inv.at,
-    };
-}
-
-fn totals(self: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
-    _ = self;
-    const inv = switch (chk) {
-        .valid => |inv| inv,
-        .invalid => return text(a, " Totals appear once the invoice is valid.", .{ .fg = color.hint }),
-    };
-    const t = inv.totals;
-    var vat: std.ArrayList(u8) = .empty;
-    for (t.groups, 0..) |g, i| {
-        try vat.print(a, "{s}{s}%: {s}", .{ if (i == 0) " (" else ", ", try zigferd.formatFixed2(a, g.rate), try zigferd.formatFixed2(a, g.tax) });
-    }
-    if (t.groups.len > 0) try vat.append(a, ')');
-    return richText(a, &.{
-        .{ .text = try std.fmt.allocPrint(a, " Net {s}  ·  VAT {s}", .{ try zigferd.formatFixed2(a, t.line_total), try zigferd.formatFixed2(a, t.tax_total) }) },
-        .{ .text = vat.items, .style = .{ .fg = color.hint } },
-        .{ .text = try std.fmt.allocPrint(a, "  ·  Total {s} {s}", .{ try zigferd.formatFixed2(a, t.grand_total), inv.currency.text }), .style = .{ .bold = true } },
-    });
-}
-
-fn status(self: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
-    if (self.prompt) |kind| {
-        const label = switch (kind) {
-            .save_pdf => " Save PDF as: ",
-            .save_json => " Save JSON draft as: ",
-            .quit => return text(a, " The draft has unsaved changes. Quit anyway? (y/n)", .{ .bold = true }),
-            .overwrite => return text(a, try std.fmt.allocPrint(a, " {s} Overwrite? (y/n)", .{self.notice.buf[0..self.notice.len]}), .{ .bold = true }),
-            .restore => return text(a, " An unsaved invoice from an earlier session was found. Restore it? (y/n)", .{ .bold = true }),
-        };
-        self.prompt_field.style = .{ .bg = color.focus_bg };
-        return flexRow(a, &.{
-            .init(try text(a, label, .{ .bold = true }), 0),
-            .init(self.prompt_field.widget(), 1),
-        });
-    }
-    if (self.notice.len > 0) {
-        const n = &self.notice;
-        return text(a, try std.fmt.allocPrint(a, " {s} {s}", .{ if (n.is_error) "✗" else "✓", n.buf[0..n.len] }), .{ .fg = if (n.is_error) color.red else color.green });
-    }
-    return switch (chk) {
-        .valid => text(a, " ✓ Valid. Ctrl-S saves the PDF.", .{ .fg = color.green }),
-        .invalid => |inv| text(a, try std.fmt.allocPrint(a, " ✗ {s}{s}", .{ try location(a, inv.at), inv.msg }), .{ .fg = color.red }),
-    };
-}
-
-fn location(a: Allocator, at: ?Pos) Allocator.Error![]const u8 {
-    const pos = at orelse return "";
-    if (pos.row < seller_row) return std.fmt.allocPrint(a, "{s}: ", .{header_specs[pos.row].label});
-    if (pos.row < buyer_row) return std.fmt.allocPrint(a, "Seller {s}: ", .{party_specs[pos.row - seller_row].label});
-    if (pos.row < items_row) return std.fmt.allocPrint(a, "Buyer {s}: ", .{party_specs[pos.row - buyer_row].label});
-    return std.fmt.allocPrint(a, "Item {d} {s}: ", .{ pos.row - items_row + 1, item_specs[pos.col].label });
-}
-
-// Widgets live in the frame arena; libvaxis draws them and keeps nothing.
-
-fn text(a: Allocator, s: []const u8, style: vaxis.Style) Allocator.Error!vxfw.Widget {
-    return textAligned(a, s, style, .left);
-}
-
-fn textAligned(a: Allocator, s: []const u8, style: vaxis.Style, alignment: @FieldType(vxfw.Text, "text_align")) Allocator.Error!vxfw.Widget {
-    const t = try a.create(vxfw.Text);
-    t.* = .{ .text = s, .style = style, .softwrap = false, .text_align = alignment };
-    return t.widget();
-}
-
-fn heading(a: Allocator, title: []const u8) Allocator.Error!vxfw.Widget {
-    return text(a, try std.fmt.allocPrint(a, " {s}", .{title}), .{ .fg = color.heading, .bold = true });
-}
-
-fn richText(a: Allocator, spans: []const vxfw.RichText.TextSpan) Allocator.Error!vxfw.Widget {
-    const t = try a.create(vxfw.RichText);
-    t.* = .{ .text = try a.dupe(vxfw.RichText.TextSpan, spans), .softwrap = false };
-    return t.widget();
-}
-
-fn sized(a: Allocator, child: vxfw.Widget, width: u16) Allocator.Error!vxfw.Widget {
-    const b = try a.create(vxfw.SizedBox);
-    b.* = .{ .child = child, .size = .{ .width = width, .height = 1 } };
-    return b.widget();
-}
-
-/// One line high: `ListView` lets its children choose their height.
-fn flexRow(a: Allocator, children: []const vxfw.FlexItem) Allocator.Error!vxfw.Widget {
-    const r = try a.create(vxfw.FlexRow);
-    r.* = .{ .children = try a.dupe(vxfw.FlexItem, children) };
-    return sized(a, r.widget(), 0);
+fn duplicateItem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+    if (self.focus.row < items_row) return;
+    const i = self.focus.row - items_row;
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const r = try self.insertItem(i + 1);
+    for (&r.fields, &self.items.items[i].fields) |*to, *from| try setText(to, try value(arena.allocator(), from));
+    self.markChanged();
+    try self.setFocus(ctx, .{ .row = self.focus.row + 1, .col = self.focus.col });
 }
 
 // ---------------------------------------------------------------- tests
@@ -952,85 +1061,26 @@ const Harness = struct {
             try h.press(.{ .codepoint = try std.unicode.utf8Decode(cp), .text = cp });
         }
     }
+
+    fn fieldText(h: *Harness, a: Allocator, pos: Pos) ![]const u8 {
+        return value(a, h.editor.field(pos));
+    }
 };
 
-test "typing a complete invoice makes it valid" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var h = try Harness.init();
-    defer h.deinit();
-
-    try std.testing.expect(try h.editor.check(a) == .invalid);
-    try h.typeText("RE-1");
-    try h.press(.{ .codepoint = Key.tab });
-    try h.typeText("2024-06-01");
-    try h.editor.setFocus(&h.ctx, .{ .row = seller_row });
-    try h.typeText("Müller GmbH");
-    try h.editor.setFocus(&h.ctx, .{ .row = buyer_row });
-    try h.typeText("Kunde AG");
-    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
-    for ([_][]const u8{ "Beratung", "10", "hur", "100,50", "19" }) |v| {
-        try h.typeText(v);
-        try h.press(.{ .codepoint = Key.enter });
-    }
-
-    const chk = try h.editor.check(a);
-    try std.testing.expect(chk == .valid);
-    try std.testing.expectEqual(@as(zigferd.Cents, 119595), chk.valid.totals.grand_total);
-    try std.testing.expectEqualStrings("Müller GmbH", chk.valid.seller.name);
-    try std.testing.expect(h.editor.dirty);
+fn ctrl(c: u21) Key {
+    return .{ .codepoint = c, .mods = .{ .ctrl = true } };
 }
 
-test "errors point at the field" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var h = try Harness.init();
-    defer h.deinit();
-
-    try h.editor.load(try zigferd.decodeJson(a,
-        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"},
-        \\  "items": [{"description":"a","quantity":1,"unitPrice":1,"taxRate":0}, {"description":"b","quantity":1,"unit":"piece","unitPrice":1,"taxRate":0}] }
-    ), "x");
-    try std.testing.expectEqual(@as(usize, 2), h.editor.items.items.len);
-    const chk = try h.editor.check(a);
-    try std.testing.expectEqual(Pos{ .row = items_row + 1, .col = @backingInt(I.unit) }, chk.invalid.at.?);
-
-    try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.quantity) });
-    try h.typeText("x");
-    const nan = try h.editor.check(a);
-    try std.testing.expectEqualStrings("Not a number.", nan.invalid.msg);
-    try std.testing.expectEqual(h.editor.focus, nan.invalid.at.?);
+fn alt(c: u21) Key {
+    return .{ .codepoint = c, .mods = .{ .alt = true } };
 }
 
-test "a blank number is missing, not zero" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var h = try Harness.init();
-    defer h.deinit();
-    try h.editor.load(try zigferd.decodeJson(a,
-        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"},
-        \\  "items": [{"description":"a","quantity":1,"unitPrice":1}] }
-    ), "x");
-    const chk = try h.editor.check(a);
-    try std.testing.expectEqual(Pos{ .row = items_row, .col = @backingInt(I.tax_rate) }, chk.invalid.at.?);
-    try std.testing.expectEqualStrings(zigferd.message(error.MissingTaxRate), chk.invalid.msg);
+fn char(comptime c: u8) Key {
+    return .{ .codepoint = c, .text = &.{c} };
 }
 
-test "items can be added and deleted" {
-    var h = try Harness.init();
-    defer h.deinit();
-    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
-    try h.press(.{ .codepoint = 'n', .mods = .{ .ctrl = true } });
-    try std.testing.expectEqual(@as(usize, 2), h.editor.items.items.len);
-    try std.testing.expectEqual(items_row + 1, h.editor.focus.row);
-    try h.press(.{ .codepoint = 'd', .mods = .{ .ctrl = true } });
-    try h.press(.{ .codepoint = 'd', .mods = .{ .ctrl = true } });
-    try std.testing.expectEqual(@as(usize, 0), h.editor.items.items.len);
-    try std.testing.expectEqual(items_row - 1, h.editor.focus.row);
-}
+const enter: Key = .{ .codepoint = Key.enter };
+const ctrl_space: Key = .{ .codepoint = '@', .mods = .{ .ctrl = true } };
 
 const valid_json =
     \\{ "invoiceNumber": "RE 1/2", "issueDate": "2024-01-01", "seller": {"name":"S"}, "buyer": {"name":"B"},
@@ -1041,142 +1091,258 @@ fn loadValid(h: *Harness, a: Allocator) !void {
     try h.editor.load(try zigferd.decodeJson(a, valid_json), "");
 }
 
-fn ctrl(c: u21) Key {
-    return .{ .codepoint = c, .mods = .{ .ctrl = true } };
+test "typing a complete invoice makes it valid" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+
+    try std.testing.expect((try h.editor.check(a)).invoice == null);
+    try h.typeText("RE-1");
+    try h.press(.{ .codepoint = Key.tab });
+    try h.typeText("1.6.2024");
+    try h.editor.setFocus(&h.ctx, .{ .row = seller_row });
+    try h.typeText("Müller GmbH");
+    try h.editor.setFocus(&h.ctx, .{ .row = buyer_row });
+    try h.typeText("Kunde AG");
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
+    for ([_][]const u8{ "Beratung", "10", "hur", "100,5", "19" }) |v| {
+        try h.typeText(v);
+        try h.press(enter);
+    }
+
+    const chk = try h.editor.check(a);
+    try std.testing.expectEqual(@as(zigferd.Cents, 119595), chk.invoice.?.totals.grand_total);
+    try std.testing.expectEqualStrings("Müller GmbH", chk.invoice.?.seller.name);
+    try std.testing.expect(h.editor.dirty);
+    // Leaving a field tidies it.
+    try std.testing.expectEqualStrings("2024-06-01", try h.fieldText(a, .{ .row = @backingInt(H.issue_date) }));
+    try std.testing.expectEqualStrings("HUR", try h.fieldText(a, .{ .row = items_row, .col = @backingInt(I.unit) }));
+    try std.testing.expectEqualStrings("100.50", try h.fieldText(a, .{ .row = items_row, .col = @backingInt(I.unit_price) }));
 }
 
-fn char(comptime c: u8) Key {
-    return .{ .codepoint = c, .text = &.{c} };
+test "problems of untouched fields stay hidden until saving" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+
+    var chk = try h.editor.check(a);
+    try std.testing.expect(chk.problems.len >= 6);
+    for (chk.problems) |p| try std.testing.expect(!h.editor.isShown(p));
+
+    // Leaving the empty invoice number shows its problem, only that one.
+    try h.press(enter);
+    chk = try h.editor.check(a);
+    var shown: usize = 0;
+    for (chk.problems) |p| shown += @intFromBool(h.editor.isShown(p));
+    try std.testing.expectEqual(@as(usize, 1), shown);
+    try std.testing.expect(h.editor.shownProblemAt(chk, .{ .row = @backingInt(H.number) }) != null);
+
+    try h.press(ctrl('p'));
+    try std.testing.expect(h.editor.prompt == null);
+    try std.testing.expectEqual(Pos{ .row = @backingInt(H.number) }, h.editor.focus);
+    try std.testing.expect(h.editor.notice.is_error);
+    for (chk.problems) |p| try std.testing.expect(h.editor.isShown(p));
 }
 
-test "save prompt proposes a path from the invoice number" {
+test "every problem points at its field" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    h.editor.lang = .de;
+
+    try h.editor.load(try zigferd.decodeJson(a,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "seller": {"name":"S", "country":"Deutschland"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"a","quantity":1,"unitPrice":1}, {"description":"b","quantity":1,"unit":"piece","unitPrice":1,"taxRate":0}] }
+    ), "x");
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.quantity) });
+    try h.typeText("x");
+    const chk = try h.editor.check(a);
+    const expected = [_]struct { Pos, []const u8 }{
+        .{ .{ .row = seller_row + @backingInt(P.country) }, catalog.message(error.InvalidSellerCountry, .de) },
+        .{ .{ .row = items_row, .col = @backingInt(I.quantity) }, "Keine Zahl." },
+        .{ .{ .row = items_row, .col = @backingInt(I.tax_rate) }, catalog.message(error.MissingTaxRate, .de) },
+        .{ .{ .row = items_row + 1, .col = @backingInt(I.unit) }, catalog.message(error.InvalidUnit, .de) },
+    };
+    try std.testing.expectEqual(expected.len, chk.problems.len);
+    for (expected, chk.problems) |e, p| {
+        try std.testing.expectEqual(e[0], p.at.?);
+        try std.testing.expectEqualStrings(e[1], p.msg);
+    }
+    try std.testing.expectEqual(@as(?zigferd.Cents, null), chk.nets[0]);
+
+    try h.editor.setFocus(&h.ctx, .{ .row = 0 });
+    try h.press(.{ .codepoint = Key.f8 });
+    try std.testing.expectEqual(expected[0][0], h.editor.focus);
+    try h.press(.{ .codepoint = Key.f8 });
+    try std.testing.expectEqual(expected[1][0], h.editor.focus);
+}
+
+test "line nets are known before the invoice is complete" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    try loadValid(&h, a);
+    h.editor.buyer[0].clearRetainingCapacity();
+    const chk = try h.editor.check(a);
+    try std.testing.expect(chk.invoice == null);
+    try std.testing.expectEqual(@as(?zigferd.Cents, 200), chk.nets[1]);
+}
+
+test "items can be added, deleted, restored, moved and duplicated" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    try loadValid(&h, a);
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
+
+    try h.press(ctrl('n'));
+    try std.testing.expectEqual(@as(usize, 3), h.editor.items.items.len);
+    try std.testing.expectEqual(items_row + 1, h.editor.focus.row);
+    try std.testing.expectEqualStrings("19", try h.fieldText(a, .{ .row = items_row + 1, .col = @backingInt(I.tax_rate) }));
+    try h.press(ctrl('d'));
+    try std.testing.expectEqual(@as(usize, 2), h.editor.items.items.len);
+
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
+    try h.press(ctrl('d'));
+    try std.testing.expectEqualStrings("b", try h.fieldText(a, .{ .row = items_row }));
+    try h.press(ctrl('z'));
+    try std.testing.expectEqualStrings("a", try h.fieldText(a, .{ .row = items_row }));
+    try std.testing.expectEqual(Pos{ .row = items_row }, h.editor.focus);
+
+    try h.press(.{ .codepoint = Key.down, .mods = .{ .alt = true } });
+    try std.testing.expectEqualStrings("b", try h.fieldText(a, .{ .row = items_row }));
+    try std.testing.expectEqualStrings("a", try h.fieldText(a, .{ .row = items_row + 1 }));
+    try std.testing.expectEqual(Pos{ .row = items_row + 1 }, h.editor.focus);
+
+    try h.press(alt('c'));
+    try std.testing.expectEqual(@as(usize, 3), h.editor.items.items.len);
+    try std.testing.expectEqualStrings("a", try h.fieldText(a, .{ .row = items_row + 2 }));
+    try std.testing.expectEqual(items_row + 2, h.editor.focus.row);
+}
+
+test "Ctrl-Space suggests values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    h.editor.lang = .de;
+    h.editor.today = .{ .year = 2026, .month = 12, .day = 5 };
+    h.editor.profile = .{
+        .lastInvoiceNumber = "RE-2026-0041",
+        .customers = &.{ .{ .name = "Kunde AG", .city = "Köln" }, .{ .name = "Beta GmbH" }, .{ .name = "Kiosk", .city = "Bonn" } },
+    };
+
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("RE-2026-0042", try h.fieldText(a, .{ .row = @backingInt(H.number) }));
+
+    try h.editor.setFocus(&h.ctx, .{ .row = @backingInt(H.issue_date) });
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("05.12.2026", try h.fieldText(a, .{ .row = @backingInt(H.issue_date) }));
+    try h.press(char('+'));
+    try std.testing.expectEqualStrings("06.12.2026", try h.fieldText(a, .{ .row = @backingInt(H.issue_date) }));
+
+    try h.editor.setFocus(&h.ctx, .{ .row = @backingInt(H.due_date) });
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("+14", try h.fieldText(a, .{ .row = @backingInt(H.due_date) }));
+    try h.press(char('-'));
+    try std.testing.expectEqualStrings("+13", try h.fieldText(a, .{ .row = @backingInt(H.due_date) }));
+    try h.editor.setFocus(&h.ctx, .{ .row = @backingInt(H.note) });
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("Zahlbar innerhalb von 13 Tagen ohne Abzug.", try h.fieldText(a, .{ .row = @backingInt(H.note) }));
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("Zahlbar bis 19.12.2026 ohne Abzug.", try h.fieldText(a, .{ .row = @backingInt(H.note) }));
+
+    try h.editor.setFocus(&h.ctx, .{ .row = buyer_row });
+    try h.typeText("K");
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("Kunde AG", try h.fieldText(a, .{ .row = buyer_row }));
+    try std.testing.expectEqualStrings("Köln", try h.fieldText(a, .{ .row = buyer_row + @backingInt(P.city) }));
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("Kiosk", try h.fieldText(a, .{ .row = buyer_row }));
+    try std.testing.expectEqualStrings("Bonn", try h.fieldText(a, .{ .row = buyer_row + @backingInt(P.city) }));
+
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.tax_rate) });
+    for ([_][]const u8{ "19", "7", "0", "19" }) |rate| {
+        try h.press(ctrl_space);
+        try std.testing.expectEqualStrings(rate, try h.fieldText(a, h.editor.focus));
+    }
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.unit) });
+    try h.press(ctrl_space);
+    try h.press(ctrl_space);
+    try std.testing.expectEqualStrings("HUR", try h.fieldText(a, h.editor.focus));
+}
+
+test "a new invoice starts from the profile" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    h.editor.today = .{ .year = 2027, .month = 1, .day = 2 };
+    h.editor.profile = .{ .seller = .{ .name = "Muster GmbH", .country = "AT" }, .lastInvoiceNumber = "RE-2026-0041" };
+    try h.editor.prefill();
+    try std.testing.expectEqualStrings("RE-2027-0001", try h.fieldText(a, .{ .row = @backingInt(H.number) }));
+    try std.testing.expectEqualStrings("2027-01-02", try h.fieldText(a, .{ .row = @backingInt(H.issue_date) }));
+    try std.testing.expectEqualStrings("EUR", try h.fieldText(a, .{ .row = @backingInt(H.currency) }));
+    try std.testing.expectEqualStrings("Muster GmbH", try h.fieldText(a, .{ .row = seller_row }));
+    try std.testing.expectEqualStrings("AT", try h.fieldText(a, .{ .row = buyer_row + @backingInt(P.country) }));
+    try std.testing.expect(!h.editor.dirty);
+}
+
+test "the save prompt proposes a path from the invoice number" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var h = try Harness.init();
     defer h.deinit();
     try loadValid(&h, arena.allocator());
-    try h.press(ctrl('s'));
+    try h.press(ctrl('p'));
     try std.testing.expectEqual(PromptKind.save_pdf, h.editor.prompt.?);
     try std.testing.expectEqualStrings("RE_1_2.pdf", try value(arena.allocator(), &h.editor.prompt_field));
     try h.press(.{ .codepoint = Key.escape });
     try std.testing.expect(h.editor.prompt == null);
 }
 
-test "saving an invalid invoice as PDF focuses the problem instead of asking for a path" {
-    var h = try Harness.init();
-    defer h.deinit();
-    try h.editor.setFocus(&h.ctx, .{ .row = buyer_row });
-    try h.press(ctrl('s'));
-    try std.testing.expect(h.editor.prompt == null);
-    try std.testing.expectEqual(Pos{ .row = @backingInt(H.number) }, h.editor.focus);
-    try std.testing.expect(h.editor.notice.is_error);
-}
-
-test "the PDF is saved together with its draft, asking before overwriting" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    var h = try Harness.init();
-    defer h.deinit();
-    h.editor.dir = tmp.dir;
-    try loadValid(&h, a);
-    h.editor.markChanged();
-
-    try h.press(ctrl('s'));
-    try h.press(.{ .codepoint = Key.enter });
-    try std.testing.expect(!h.editor.dirty);
-    const pdf = try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.pdf", a, .limited(1 << 20));
-    try std.testing.expect(std.mem.startsWith(u8, pdf, "%PDF"));
-    const json = try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.json", a, .limited(1 << 20));
-    try std.testing.expectEqualStrings("RE 1/2", (try zigferd.decodeJson(a, json)).invoiceNumber);
-
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "RE_1_2.json", .data = "keep" });
-    try h.press(ctrl('o'));
-    try h.press(.{ .codepoint = Key.enter });
-    try std.testing.expectEqual(PromptKind.overwrite, h.editor.prompt.?);
-    try h.press(char('n'));
-    try std.testing.expectEqualStrings("keep", try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.json", a, .limited(1 << 20)));
-    try h.press(ctrl('o'));
-    try h.press(.{ .codepoint = Key.enter });
-    try h.press(char('y'));
-    try std.testing.expect(h.editor.prompt == null);
-    try std.testing.expect(!std.mem.eql(u8, "keep", try tmp.dir.readFileAlloc(std.testing.io, "RE_1_2.json", a, .limited(1 << 20))));
-}
-
-test "a deleted item comes back with Ctrl-Z" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    var h = try Harness.init();
-    defer h.deinit();
-    try loadValid(&h, arena.allocator());
-    try h.editor.setFocus(&h.ctx, .{ .row = items_row });
-    try h.press(ctrl('d'));
-    try std.testing.expectEqual(@as(usize, 1), h.editor.items.items.len);
-    try h.press(ctrl('z'));
-    try std.testing.expectEqual(@as(usize, 2), h.editor.items.items.len);
-    try std.testing.expectEqualStrings("a", try value(arena.allocator(), &h.editor.items.items[0].fields[0]));
-    try std.testing.expectEqual(Pos{ .row = items_row }, h.editor.focus);
-}
-
-test "unsaved changes are autosaved and offered on the next start" {
-    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var tmp = std.testing.tmpDir(.{});
-    defer tmp.cleanup();
-    {
-        var h = try Harness.init();
-        defer h.deinit();
-        h.editor.dir = tmp.dir;
-        try h.editor.setRecoveryPath(std.testing.io, "state/recovery.json", true);
-        try std.testing.expect(h.editor.prompt == null);
-        try h.typeText("RE-9");
-        try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.quantity) });
-        try h.typeText("x");
-        h.editor.autosave(std.testing.io);
-    }
-    var h = try Harness.init();
-    defer h.deinit();
-    h.editor.dir = tmp.dir;
-    try h.editor.setRecoveryPath(std.testing.io, "state/recovery.json", true);
-    try std.testing.expectEqual(PromptKind.restore, h.editor.prompt.?);
-    try h.press(char('y'));
-    try std.testing.expectEqualStrings("RE-9", try value(a, &h.editor.header[0]));
-    try std.testing.expect(h.editor.dirty);
-
-    // Saving the draft makes the recovery file obsolete.
-    try h.press(ctrl('o'));
-    try h.press(.{ .codepoint = Key.enter });
-    try std.testing.expectError(error.FileNotFound, tmp.dir.access(std.testing.io, "state/recovery.json", .{}));
-}
-
 test "quitting with unsaved changes asks first" {
     var h = try Harness.init();
     defer h.deinit();
     try h.typeText("x");
-    try h.press(.{ .codepoint = 'q', .mods = .{ .ctrl = true } });
+    try h.press(ctrl('q'));
     try std.testing.expect(!h.ctx.quit);
-    try h.press(.{ .codepoint = 'n', .text = "n" });
+    try h.press(char('n'));
     try std.testing.expect(!h.ctx.quit and h.editor.prompt == null);
-    try h.press(.{ .codepoint = 'q', .mods = .{ .ctrl = true } });
-    try h.press(.{ .codepoint = 'y', .text = "y" });
+    try h.press(ctrl('q'));
+    try h.press(char('j'));
     try std.testing.expect(h.ctx.quit);
 }
 
-test "draws without a terminal" {
+test "a new invoice asks before discarding changes" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     var h = try Harness.init();
     defer h.deinit();
-    try h.editor.load(try zigferd.decodeJson(arena.allocator(), zigferd.example_json), "example");
-    vxfw.DrawContext.init(.unicode);
-    const surface = try h.editor.draw(.{
-        .arena = arena.allocator(),
-        .min = .{},
-        .max = .{ .width = 100, .height = 30 },
-        .cell_size = .{ .width = 10, .height = 20 },
-    });
-    try std.testing.expectEqual(@as(usize, 5), surface.children.len);
+    try h.typeText("x");
+    try h.press(alt('n'));
+    try std.testing.expectEqual(PromptKind.discard, h.editor.prompt.?);
+    try h.press(char('n'));
+    try std.testing.expectEqualStrings("x", try h.fieldText(arena.allocator(), .{ .row = 0 }));
+    try h.press(alt('n'));
+    try h.press(char('y'));
+    try std.testing.expectEqualStrings("", try h.fieldText(arena.allocator(), .{ .row = 0 }));
+    try std.testing.expect(!h.editor.dirty);
+}
+
+test {
+    _ = files;
+    _ = view;
 }

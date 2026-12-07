@@ -88,20 +88,38 @@ python3 -m http.server 8000
 ## Run the TUI
 
 ```sh
-zig build tui                    # empty invoice
-zig build tui -- draft.json      # edit an existing draft
+zig build tui                    # new invoice
+zig build tui -- draft.json      # edit a draft (a new file starts a new invoice)
 ./zig-out/bin/zigferd-tui draft.json
+ZIGFERD_LANG=de zigferd-tui      # German; also picked from LANG / LC_ALL
 ```
 
-Tab / Shift-Tab / Enter and ↑ ↓ PgUp PgDn move between fields; editing keys
-are libvaxis' `TextField` ones (← → Home End, Ctrl-A/E/K/U/W, Alt-B/F).
-Totals and the first error update as you type, and the field the error
-refers to is shown in red. Ctrl-N adds a line item, Ctrl-D deletes the
-focused one and Ctrl-Z brings it back. Ctrl-S saves the PDF together with
-the draft as JSON next to it, Ctrl-O saves only the draft (usable with the
-CLI or the TUI), Ctrl-Q quits. Existing files are only overwritten after
-asking. Number fields accept a decimal comma.
+F1 shows all keys. The essentials:
 
+- Tab / Enter / ↑ ↓ move between fields, Alt-1 … Alt-4 jump to the
+  sections, a mouse click edits a field.
+- Ctrl-Space suggests a value for the focused field: today's date, `+14`
+  days, the next invoice number, a unit or VAT rate, a saved customer,
+  payment terms for the note.
+- Dates can be typed as `31.12.2026`, `2026-12-31` or `31.12.26`; the due
+  date also as `+30` (days after the issue date). `+` / `-` move a date by
+  a day.
+- Ctrl-N / Ctrl-D add / delete a line item, Ctrl-Z restores the deleted
+  one, Alt-↑ / Alt-↓ move it, Alt-C duplicates it.
+- Ctrl-S saves the draft (JSON, usable with the CLI too), Ctrl-P writes the
+  PDF together with the draft next to it, Ctrl-O opens a draft, Alt-N
+  starts a new invoice, Ctrl-Q quits. Existing files are only overwritten
+  after asking.
+
+Problems are shown for the fields you have left and, after Ctrl-P or F8,
+for all of them; F8 jumps to the next one. The status line explains the
+focused field (with its EN 16931 term), line amounts appear as soon as a
+line is complete, and totals once the invoice is.
+
+Master data lives in `$XDG_CONFIG_HOME/zigferd/profile.json` (default
+`~/.config/…`): writing a PDF records its invoice number and buyer (and the
+seller, the first time); Alt-P saves the current seller. A new invoice
+starts with that seller, today's date and the next invoice number.
 Unsaved changes are autosaved every few seconds to
 `$XDG_STATE_HOME/zigferd/recovery.json` (default `~/.local/state/…`); the
 next start without a file offers to restore them.

@@ -3,52 +3,84 @@ const std = @import("std");
 const vxfw = @import("vaxis").vxfw;
 const zigferd = @import("zigferd");
 const Editor = @import("Editor.zig");
+const files = @import("files.zig");
 
 const max_input = 16 * 1024 * 1024;
 
 pub fn main(init: std.process.Init) !void {
     const io = init.io;
     const gpa = init.gpa;
+    const env = init.environ_map;
+    const arena = init.arena.allocator();
 
     const editor = try Editor.create(gpa);
     defer editor.destroy();
+    editor.lang = language(env);
+    editor.today = today(io);
+    if (try configPath(arena, env, "XDG_CONFIG_HOME", ".config", "profile.json")) |p| try files.loadProfile(editor, io, p);
 
     var args = init.minimal.args.iterate();
     _ = args.skip();
     const path = args.next();
-    if (path) |p| try load(gpa, io, editor, p);
-    if (try recoveryPath(init.arena.allocator(), init.environ_map)) |rp| {
-        try editor.setRecoveryPath(io, rp, path == null);
+    if (path) |p| try load(gpa, io, editor, p) else try editor.prefill();
+    if (try configPath(arena, env, "XDG_STATE_HOME", ".local/state", "recovery.json")) |p| {
+        try files.setRecoveryPath(editor, io, p, path == null);
     }
 
     var buffer: [1024]u8 = undefined;
-    var app: vxfw.App = try .init(io, gpa, init.environ_map, &buffer);
+    var app: vxfw.App = try .init(io, gpa, env, &buffer);
     defer app.deinit();
     try app.run(editor.widget(), .{});
 }
 
-/// `$XDG_STATE_HOME/zigferd/recovery.json`, as the XDG base directory spec
-/// places state that should survive a restart.
-fn recoveryPath(a: std.mem.Allocator, env: *const std.process.Environ.Map) !?[]const u8 {
-    if (env.get("XDG_STATE_HOME")) |d| if (d.len > 0) return try std.fs.path.join(a, &.{ d, "zigferd", "recovery.json" });
-    const home = env.get("HOME") orelse return null;
-    return try std.fs.path.join(a, &.{ home, ".local", "state", "zigferd", "recovery.json" });
+/// German if the locale says so; `ZIGFERD_LANG=de` or `en` overrides it.
+fn language(env: *const std.process.Environ.Map) zigferd.Lang {
+    for ([_][]const u8{ "ZIGFERD_LANG", "LC_ALL", "LC_MESSAGES", "LANG" }) |name| {
+        if (env.get(name)) |v| if (v.len > 0) return .fromLocale(v);
+    }
+    return .en;
 }
 
+/// In UTC: the library has no time zone data, and an invoice date that is
+/// off by one around midnight can be corrected with `+` / `-`.
+fn today(io: std.Io) ?zigferd.Date {
+    const secs = std.Io.Clock.real.now(io).toSeconds();
+    return zigferd.Date.fromEpochDays(@intCast(@divFloor(secs, std.time.s_per_day)));
+}
+
+/// `$<var>/zigferd/<file>`, falling back to `~/<fallback>/zigferd/<file>` as
+/// the XDG base directory spec says.
+fn configPath(a: std.mem.Allocator, env: *const std.process.Environ.Map, xdg_var: []const u8, fallback: []const u8, file: []const u8) !?[]const u8 {
+    if (env.get(xdg_var)) |d| if (d.len > 0) return try std.fs.path.join(a, &.{ d, "zigferd", file });
+    const home = env.get("HOME") orelse return null;
+    return try std.fs.path.join(a, &.{ home, fallback, "zigferd", file });
+}
+
+/// A path that does not exist yet starts a new invoice saved there.
 fn load(gpa: std.mem.Allocator, io: std.Io, editor: *Editor, path: []const u8) !void {
     var arena = std.heap.ArenaAllocator.init(gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const json = try std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_input));
-    const draft = zigferd.decodeJson(a, json) catch |e| {
-        var err_buf: [256]u8 = undefined;
-        var stderr: std.Io.File.Writer = .init(.stderr(), io, &err_buf);
-        try stderr.interface.print("error: {s}: {s}\n", .{ path, zigferd.message(e) });
-        try stderr.interface.flush();
-        std.process.exit(1);
+    const json = std.Io.Dir.cwd().readFileAlloc(io, path, a, .limited(max_input)) catch |e| switch (e) {
+        error.FileNotFound => {
+            try editor.prefill();
+            return editor.stem.appendSlice(gpa, Editor.stripExtension(path));
+        },
+        else => fail(io, path, @errorName(e)),
     };
-    const stem = if (std.mem.endsWith(u8, path, ".json")) path[0 .. path.len - ".json".len] else path;
-    try editor.load(draft, stem);
+    const draft = zigferd.decodeJson(a, json) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => fail(io, path, zigferd.catalog.message(e, editor.lang)),
+    };
+    try editor.load(draft, Editor.stripExtension(path));
+}
+
+fn fail(io: std.Io, path: []const u8, why: []const u8) noreturn {
+    var err_buf: [256]u8 = undefined;
+    var stderr: std.Io.File.Writer = .init(.stderr(), io, &err_buf);
+    stderr.interface.print("error: {s}: {s}\n", .{ path, why }) catch {};
+    stderr.interface.flush() catch {};
+    std.process.exit(1);
 }
 
 test {
