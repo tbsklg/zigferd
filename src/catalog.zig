@@ -104,7 +104,9 @@ pub const FieldInfo = struct {
     /// The EN 16931 business term, e.g. `BT-1`.
     term: []const u8,
     help: Text,
-    /// A short example or format, shown in an empty field.
+    /// A short example or format, shown in an empty field. Never a value
+    /// that could be mistaken for one entered, unless `parse` uses it as the
+    /// default (unit C62, currency EUR).
     hint: Text = .{ .en = "", .de = "" },
     requirement: Requirement = .optional,
 };
@@ -182,27 +184,24 @@ pub fn fieldInfo(f: Field) FieldInfo {
             .label = .{ .en = "Qty", .de = "Menge" },
             .term = "BT-129",
             .help = .{ .en = "Quantity; negative for a credit.", .de = "Menge; negativ für eine Gutschrift." },
-            .hint = .{ .en = "1", .de = "1" },
             .requirement = .required,
         },
         .item_unit => .{
             .label = .{ .en = "Unit", .de = "Einh." },
             .term = "BT-130",
-            .help = .{ .en = "UN/ECE Rec 20 unit code; Ctrl-Space picks a common one.", .de = "Einheit als UN/ECE-Rec-20-Code; Strg-Leertaste wählt eine gängige." },
+            .help = .{ .en = "UN/ECE Rec 20 unit code, e.g. HUR for hours; default C62 (piece).", .de = "Einheit als UN/ECE-Rec-20-Code, z. B. HUR für Stunden; ohne Angabe C62 (Stück)." },
             .hint = .{ .en = "C62", .de = "C62" },
         },
         .item_unit_price => .{
             .label = .{ .en = "Unit price", .de = "Einzelpreis" },
             .term = "BT-146",
             .help = .{ .en = "Net price of one unit.", .de = "Nettopreis pro Einheit." },
-            .hint = .{ .en = "0,00", .de = "0,00" },
             .requirement = .required,
         },
         .item_tax_rate => .{
             .label = .{ .en = "VAT %", .de = "USt %" },
             .term = "BT-152",
-            .help = .{ .en = "VAT rate in percent; Ctrl-Space cycles 19 / 7 / 0.", .de = "Umsatzsteuersatz in Prozent; Strg-Leertaste wechselt 19 / 7 / 0." },
-            .hint = .{ .en = "19", .de = "19" },
+            .help = .{ .en = "VAT rate in percent; in Germany 19, 7 or 0.", .de = "Umsatzsteuersatz in Prozent; in Deutschland 19, 7 oder 0." },
             .requirement = .required,
         },
     };

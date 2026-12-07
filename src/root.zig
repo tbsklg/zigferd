@@ -50,6 +50,7 @@ pub const BasisPoints = model.BasisPoints;
 pub const parse = model.parse;
 pub const check = model.check;
 pub const parseItem = model.parseItem;
+pub const resolveDueDate = model.resolveDueDate;
 pub const parseJson = model.parseJson;
 pub const decodeJson = model.decodeJson;
 pub const encodeJson = model.encodeJson;

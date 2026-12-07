@@ -71,6 +71,12 @@ pub const Date = struct {
         return fromEpochDays(self.toEpochDays() +| n);
     }
 
+    /// 0 is Monday.
+    pub fn weekday(self: Date) u3 {
+        // 1970-01-01 was a Thursday.
+        return @intCast(@mod(self.toEpochDays() + 3, 7));
+    }
+
     /// `31.12.2024`, the German way of writing a date.
     pub fn ddmmyyyy(self: Date, buf: *[10]u8) []const u8 {
         putDigits(buf[0..2], self.day);
@@ -354,6 +360,13 @@ fn parseWith(a: Allocator, raw: Draft, c: *Collector) ParseError!?Invoice {
         .lines = lines,
         .totals = try computeTotals(a, lines),
     };
+}
+
+/// The due date `parse` would compute from these two fields, for showing it
+/// while the form is incomplete; null if there is none or either is invalid.
+pub fn resolveDueDate(issue_date: []const u8, due_date: []const u8) ?Date {
+    const issue = parseIssueDate(issue_date) catch null;
+    return parseDueDate(due_date, issue) catch null;
 }
 
 fn itemCount(n: usize) ParseError!void {
@@ -806,6 +819,10 @@ test "date arithmetic" {
     const d: Date = .{ .year = 2026, .month = 12, .day = 5 };
     try std.testing.expectEqual(@as(i32, 0), (Date{ .year = 1970, .month = 1, .day = 1 }).toEpochDays());
     try std.testing.expectEqual(Date{ .year = 2027, .month = 1, .day = 4 }, d.addDays(30).?);
+    try std.testing.expectEqual(@as(u3, 5), d.weekday());
+    try std.testing.expectEqual(Date{ .year = 2027, .month = 1, .day = 4 }, resolveDueDate("2026-12-05", "+30").?);
+    try std.testing.expect(resolveDueDate("x", "+30") == null);
+    try std.testing.expect(resolveDueDate("2026-12-05", "") == null);
     try std.testing.expectEqual(Date{ .year = 2024, .month = 2, .day = 29 }, (Date{ .year = 2024, .month = 3, .day = 1 }).addDays(-1).?);
     try std.testing.expect((Date{ .year = 9999, .month = 12, .day = 31 }).addDays(1) == null);
     try std.testing.expect(d.addDays(std.math.maxInt(i32)) == null);
