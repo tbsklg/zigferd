@@ -72,6 +72,12 @@ drafts: std.ArrayList([]u8) = .empty,
 draft_filter: std.ArrayList(u8) = .empty,
 /// The suggestion put into the open prompt with ↑ / ↓ / Tab.
 draft_pick: ?usize = null,
+/// Inside a bracketed paste: Enter, Tab and Esc are text, not commands.
+pasting: bool = false,
+/// An Escape held back, and what followed it: libvaxis reports `ESC [200~`
+/// split over two reads (WSL in Windows Terminal) as Escape plus typed keys.
+esc: ?struct { len: u3 = 0, buf: [5]u8 = undefined } = null,
+esc_timer: EscTimer = .{},
 /// Ctrl-Space on the buyer name steps through the customers matching what
 /// was typed before the first press.
 customer_cycle: ?struct { pos: Pos, index: usize } = null,
@@ -94,6 +100,25 @@ pub const Notice = struct {
 };
 
 const autosave_ms = 3000;
+/// How long an Escape waits for the rest of a paste marker.
+const esc_ms = 60;
+
+const EscTimer = struct {
+    _: u8 = 0,
+    fn widget(t: *EscTimer) vxfw.Widget {
+        return .{ .userdata = t, .eventHandler = onTick, .drawFn = draw };
+    }
+    fn onTick(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
+        if (event != .tick) return;
+        const t: *EscTimer = @ptrCast(@alignCast(ptr));
+        const self: *Editor = @alignCast(@fieldParentPtr("esc_timer", t));
+        try self.flushEscape(ctx);
+    }
+    fn draw(ptr: *anyopaque, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
+        const t: *EscTimer = @ptrCast(@alignCast(ptr));
+        return .init(ctx.arena, t.widget(), ctx.min);
+    }
+};
 
 pub const header_fields = [_]catalog.Field{ .invoice_number, .issue_date, .due_date, .currency, .buyer_reference, .note };
 pub const H = enum { number, issue_date, due_date, currency, buyer_reference, note };
@@ -493,9 +518,61 @@ fn typeErasedHandleEvent(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.E
 fn typeErasedCapture(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event) anyerror!void {
     const self: *Editor = @ptrCast(@alignCast(ptr));
     switch (event) {
-        .key_press => |key| try self.captureKey(ctx, key),
+        .key_press => |key| try self.receiveKey(ctx, key),
+        .paste_start => {
+            try self.flushEscape(ctx);
+            self.pasting = true;
+            ctx.consume_event = true;
+        },
+        .paste_end => {
+            self.pasting = false;
+            ctx.consume_event = true;
+        },
         else => {},
     }
+}
+
+const paste_start = "[200~";
+const paste_end = "[201~";
+
+/// Keys as libvaxis reports them: holds an Escape back until it is clear
+/// whether it starts a paste marker.
+pub fn receiveKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!void {
+    if (self.esc) |*e| {
+        const c = typedChar(key);
+        const want_start = c == paste_start[e.len] and std.mem.eql(u8, e.buf[0..e.len], paste_start[0..e.len]);
+        const want_end = c == paste_end[e.len] and std.mem.eql(u8, e.buf[0..e.len], paste_end[0..e.len]);
+        if (want_start or want_end) {
+            e.buf[e.len] = c.?;
+            e.len += 1;
+            if (e.len == paste_start.len) {
+                self.esc = null;
+                self.pasting = want_start;
+            }
+            ctx.consume_event = true;
+            return;
+        }
+        try self.flushEscape(ctx);
+        return self.captureKey(ctx, key);
+    }
+    if (key.matches(Key.escape, .{})) {
+        self.esc = .{};
+        ctx.consume_event = true;
+        return ctx.tick(esc_ms, self.esc_timer.widget());
+    }
+    return self.captureKey(ctx, key);
+}
+
+/// Applies a held-back Escape and the keys that followed it.
+pub fn flushEscape(self: *Editor, ctx: *vxfw.EventContext) anyerror!void {
+    const e = self.esc orelse return;
+    self.esc = null;
+    try self.captureKey(ctx, .{ .codepoint = Key.escape });
+    for (0..e.len) |i| {
+        const s = paste_start[i .. i + 1]; // same bytes as e.buf[i]
+        try self.captureKey(ctx, .{ .codepoint = s[0], .text = s });
+    }
+    ctx.redraw = true;
 }
 
 fn isCtrlSpace(key: Key) bool {
@@ -515,6 +592,12 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!voi
     if (self.help_open) {
         self.help_open = false;
         return ctx.consumeAndRedraw();
+    }
+    if (self.pasting) {
+        const target = if (self.prompt != null) &self.prompt_field else self.field(self.focus);
+        if (key.matches(Key.enter, .{}) or key.matches(Key.tab, .{}) or key.matches(Key.escape, .{}))
+            return ctx.consumeAndRedraw();
+        return self.forwardKey(ctx, target, key);
     }
     if (self.prompt) |kind| return self.capturePromptKey(ctx, kind, key);
     self.notice.len = 0;
@@ -1414,6 +1497,44 @@ test "the path prompt takes Ctrl keys and pasted text" {
     try h.press(ctrl('o'));
     try h.press(ctrl('c'));
     try std.testing.expect(h.editor.prompt == null and !h.ctx.quit);
+}
+
+test "a paste marker split after ESC goes into the prompt" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    var h = try Harness.init();
+    defer h.deinit();
+    try h.press(ctrl('o'));
+    // ESC and "[200~" from separate reads, then the text with a newline.
+    for ("\x1b[200~RE-1.json\r\x1b[201~") |c| {
+        const s: []const u8 = &.{c};
+        const key: Key = switch (c) {
+            0x1b => .{ .codepoint = Key.escape },
+            '\r' => .{ .codepoint = Key.enter },
+            else => .{ .codepoint = c, .text = s },
+        };
+        h.ctx.consume_event = false;
+        try h.editor.receiveKey(&h.ctx, key);
+        if (!h.ctx.consume_event) {
+            try (if (h.editor.prompt != null) &h.editor.prompt_field else h.editor.field(h.editor.focus)).handleEvent(&h.ctx, .{ .key_press = key });
+        }
+    }
+    try std.testing.expect(!h.editor.pasting and h.editor.esc == null);
+    try std.testing.expectEqual(PromptKind.open, h.editor.prompt.?);
+    try std.testing.expectEqualStrings("RE-1.json", try value(arena.allocator(), &h.editor.prompt_field));
+
+    // A real Escape still closes the prompt, once the wait is over.
+    try h.editor.receiveKey(&h.ctx, .{ .codepoint = Key.escape });
+    try std.testing.expect(h.editor.prompt != null);
+    try h.editor.flushEscape(&h.ctx);
+    try std.testing.expect(h.editor.prompt == null);
+
+    // Escape followed by something else: both apply.
+    try h.press(ctrl('o'));
+    try h.editor.receiveKey(&h.ctx, .{ .codepoint = Key.escape });
+    try h.editor.receiveKey(&h.ctx, .{ .codepoint = '[', .text = "[" });
+    try h.editor.receiveKey(&h.ctx, char('x'));
+    try std.testing.expect(h.editor.prompt == null and h.editor.esc == null);
 }
 
 test "quitting with unsaved changes asks first" {
