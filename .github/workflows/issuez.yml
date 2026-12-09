@@ -6,8 +6,8 @@ on:
             assigned, unassigned, milestoned, demilestoned, locked, unlocked]
   issue_comment:
   schedule:
-    - cron: "17 * * * *"
-    - cron: "41 3 * * *"
+    - cron: "0 * * * *"
+    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -46,14 +46,14 @@ jobs:
           issue: ${{ github.event.issue.html_url }}
 
       - name: Hourly, what changed
-        if: github.event.schedule == '17 * * * *'
+        if: github.event.schedule == '0 * * * *'
         uses: EuroZig/issuez-sync@v1.1.2
         with:
           version: '0.8.0'
           mode: incremental
 
       - name: Daily, every issue
-        if: github.event.schedule == '41 3 * * *'
+        if: github.event.schedule == '0 3 * * *'
         uses: EuroZig/issuez-sync@v1.1.2
         with:
           version: '0.8.0'
