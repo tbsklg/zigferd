@@ -327,7 +327,7 @@ issue 6db002be-b8e3-4924-9a30-b1c8a10048ec 38 6890897987
 issue ac33bceb-5c91-470c-85b4-173cf737fa30 39 6890899502
  title 0aa06f2fea263adc69efb09fe35c58b4
  body 1729fdbb29cb2389706283059827a22f
- state open
+ state closed completed
  labels ai status:in-progress tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
