@@ -273,7 +273,7 @@ issue 418f809b-7d95-4191-bab5-1e628053c363 32 6890892860
 issue b5fbf627-a26a-45d9-aab0-56ffbb485692 33 6890893662
  title d02886799de97b04ee7f0df321d0a9ae
  body 96efc07f63a799e1cae28c2621a40646
- state open
+ state closed completed
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
