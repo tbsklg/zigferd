@@ -1,0 +1,3 @@
+[mirror "github"]
+	url = github:tbsklg/zigferd
+	alias = gh

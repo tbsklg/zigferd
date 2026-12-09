@@ -1,0 +1,69 @@
+name: issuez
+
+on:
+  issues:
+    types: [opened, edited, deleted, transferred, closed, reopened, labeled, unlabeled,
+            assigned, unassigned, milestoned, demilestoned, locked, unlocked]
+  issue_comment:
+  schedule:
+    - cron: "17 * * * *"
+    - cron: "41 3 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        type: choice
+        options: [incremental, full, issue]
+        default: incremental
+      issue:
+        description: "Mode issue: its URL, <mirror>#<n> or #n"
+      dry-run:
+        type: boolean
+        description: "Show what would change, change nothing"
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: issuez-sync
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: The event's issue
+        if: >-
+          github.event_name == 'issues' ||
+          (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
+        uses: EuroZig/issuez-sync@v1.1.2
+        with:
+          version: '0.8.0'
+          mode: issue
+          issue: ${{ github.event.issue.html_url }}
+
+      - name: Hourly, what changed
+        if: github.event.schedule == '17 * * * *'
+        uses: EuroZig/issuez-sync@v1.1.2
+        with:
+          version: '0.8.0'
+          mode: incremental
+
+      - name: Daily, every issue
+        if: github.event.schedule == '41 3 * * *'
+        uses: EuroZig/issuez-sync@v1.1.2
+        with:
+          version: '0.8.0'
+          mode: full
+
+      - name: By hand
+        if: github.event_name == 'workflow_dispatch'
+        uses: EuroZig/issuez-sync@v1.1.2
+        with:
+          version: '0.8.0'
+          mode: ${{ inputs.mode }}
+          issue: ${{ inputs.issue }}
+          dry-run: ${{ inputs.dry-run }}
