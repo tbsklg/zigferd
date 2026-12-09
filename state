@@ -2,9 +2,9 @@ issuez-mirror 1
 url github:tbsklg/zigferd
 host github.com
 account github-actions[bot] 41898282
-cursor 1796804842
-lastrun 1796804750
-listed 1796804750
+cursor 1796814676
+lastrun 1796814608
+listed 1796814608
 full 1796804750
 issue 5823699e-3749-497e-966b-9438c2412086 2 6890877267
  title 06a1c1e9def9d42c4779031a180c7d8e
@@ -13,7 +13,9 @@ issue 5823699e-3749-497e-966b-9438c2412086 2 6890877267
  labels ai bug priority:high
  assignees
  header ecba217401c805e27e678be41817da04
- seen 1796804754 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804757 1
  comment 74a9adfaca9c20d6fc0e47de0d5ad0b76f39719a 7545039693 ec63abe2338693560e58622a85e45a2a c39282d88a196909c30522b2380f3092
 issue 0e0a059c-42af-4aa2-8d64-f0ee6c41c657 3 6890878290
  title a1640c8b0a0bfc70150bc3052e155f80
@@ -22,7 +24,9 @@ issue 0e0a059c-42af-4aa2-8d64-f0ee6c41c657 3 6890878290
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804758 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804760 1
  comment 47d35b26b1755c895efa6bb8ba3106f89b30c24b 7545040947 14b0599892df9324d3e16079596a8eb8 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 6008030d-b8fd-4587-9567-47d04536fb94 4 6890879111
  title 101d9ae9e146610cb0c96369b7722f8b
@@ -31,7 +35,9 @@ issue 6008030d-b8fd-4587-9567-47d04536fb94 4 6890879111
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804761 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804763 1
  comment fd62b7b30beddb4b827c80f9fee06eb1512016bf 7545042175 14b0599892df9324d3e16079596a8eb8 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 9cfa4ac0-aa96-4678-bb91-1d1a9bbc03df 5 6890879907
  title f1d6f9f47ba0fb6f09d96cba4354b021
@@ -40,7 +46,9 @@ issue 9cfa4ac0-aa96-4678-bb91-1d1a9bbc03df 5 6890879907
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804764 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804766 1
  comment f89552b01a0eaffa401e45ffdf0aa8d29919b27a 7545043339 14b0599892df9324d3e16079596a8eb8 a8173115ed48b85d8a0bed9d3c5d49b2
 issue cc216ace-e23d-40a4-b466-46702eea6b2c 6 6890880652
  title 65efb7b543b0651f4edb37107e6b552b
@@ -49,7 +57,9 @@ issue cc216ace-e23d-40a4-b466-46702eea6b2c 6 6890880652
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804767 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804769 1
  comment 28350d954e83ce1bd7509d16cb86424bde97487c 7545044475 14b0599892df9324d3e16079596a8eb8 a8173115ed48b85d8a0bed9d3c5d49b2
 issue fd34c27c-5485-409c-b801-5bbffee9e718 7 6890881561
  title b3d4575811d0705738d59e6689eaf5a2
@@ -58,7 +68,9 @@ issue fd34c27c-5485-409c-b801-5bbffee9e718 7 6890881561
  labels ai feature status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804770 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804773 1
  comment 3c54d1e58fe7b5d7412c409f15f7030975526b8a 7545045812 14b0599892df9324d3e16079596a8eb8 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 15be4d8a-81f9-4a5b-b1ef-d4e611743e72 8 6890882529
  title 4ddb869a60a1b9d19951e1af14a4049f
@@ -67,7 +79,9 @@ issue 15be4d8a-81f9-4a5b-b1ef-d4e611743e72 8 6890882529
  labels ai bug priority:high status:in-progress tui
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804774 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804776 1
  comment c081ddb33329481f76e6a82f3c276df182822bc0 7545047171 e3ac4e72f3465e68150da7a5aa43dbf2 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 580fbebd-533e-43d7-a38b-75500cd44c4c 9 6890883624
  title 626a5913f32c9248ec538e8142359f7f
@@ -76,7 +90,9 @@ issue 580fbebd-533e-43d7-a38b-75500cd44c4c 9 6890883624
  labels ai status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804777 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804780 1
  comment 9ebcf4cb9359bee56e2bbab3a1f1fdd20da97fb7 7545048569 c6809fd9a01ef8452329930463a73e85 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 800b4732-dc44-4ccd-9a67-0ebe110fb305 10 6890884309
  title 50a987fde081c123773f394212a9bede
@@ -85,7 +101,9 @@ issue 800b4732-dc44-4ccd-9a67-0ebe110fb305 10 6890884309
  labels ai status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804780 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804782 1
  comment bb1f06fdb97b12dfe835acbd6600a1425026efb7 7545049539 a5e9dafa2eaf2554ddc6e2b3385a76c8 a8173115ed48b85d8a0bed9d3c5d49b2
 issue cead087c-7600-4392-8183-82cfdc9f5411 11 6890885039
  title a176b5cb15985a97aa1674e5efd260f3
@@ -94,7 +112,9 @@ issue cead087c-7600-4392-8183-82cfdc9f5411 11 6890885039
  labels ai priority:high status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804783 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804786 2
  comment 8103abe9127a7ad03d70d96d2ea7fb4d9d047255 7545050559 7566f2fa6a038d17dbe92e00649c1de1 a8173115ed48b85d8a0bed9d3c5d49b2
  comment ce0ba835fc40dc973195ba28e3ba2b6e77f8ddcb 7545050856 813816628df621ff54fc9a1c761561f1 a8173115ed48b85d8a0bed9d3c5d49b2
 issue e1fa3b07-b63e-465b-b605-4690ac06439f 12 6890886000
@@ -104,7 +124,9 @@ issue e1fa3b07-b63e-465b-b605-4690ac06439f 12 6890886000
  labels ai priority:high status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804786 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804790 1
  comment c4fa23060d55695c689093d6b03af6cde98a8a05 7545052283 f1f45ed52f0463796451a2aca91d16c7 a8173115ed48b85d8a0bed9d3c5d49b2
 issue e77114db-4b4b-4cde-aec5-c745f08bd07c 13 6890886933
  title e5642ee6cb76c978f6e47b991bfef0e9
@@ -113,7 +135,9 @@ issue e77114db-4b4b-4cde-aec5-c745f08bd07c 13 6890886933
  labels ai priority:high status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804790 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804793 1
  comment 8bca044ab9c8006720b0280b8793b016e3fc5b54 7545053530 1ab0f1db1c86d900bbbe4647b121a7de a8173115ed48b85d8a0bed9d3c5d49b2
 issue f93b2b8b-1c6d-4481-ab5f-a19cc11c9b57 14 6890887775
  title e07b6b16a2ba97fe020fc645b260694b
@@ -122,72 +146,98 @@ issue f93b2b8b-1c6d-4481-ab5f-a19cc11c9b57 14 6890887775
  labels ai priority:high status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804793 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804796 1
  comment 496c55515eeef1c853d65209b2bc3c17cb0681ce 7545054683 e1935f6be8bd3d0c61069f0477c6f8d5 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 4db836fb-3834-4359-8fe0-4e1720e7cb27 15 6890888743
  title 589722401f148c0e5ad665b16d33e12a
  body 07b8dfc1baccff57d27d6bb30835bcb7
- state open
+ state closed duplicate
  labels ai feature status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804797 0
+ comment b0736ca0313edc9cfd3d8aafd5a7533ebda3b248 7549069611 30ddf98adf37abf1834095f71ddee23e c39282d88a196909c30522b2380f3092
 issue 002790dc-a096-4ed8-a980-0c1b999a589f 16 6890889016
  title 7a95f4da20d98e0bfbc16e24d0c4e05f
  body c656437681b69777b40831de951fb339
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804798 0
+ comment 7a2cc3cf83009253a39e077abee6f6d98740d46e 7549070396 ffa143e85032fe1091d82f720a92c464 c39282d88a196909c30522b2380f3092
 issue 24c8150d-6463-474c-8c62-bb353c449637 17 6890889249
  title 0844b439f4baf04a8103277915682875
  body 116a4db6aff364c36e234e08f06f7021
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804799 0
+ comment 65d9c7256964cf2c36428be40a6b9c4a5a8ec015 7549071233 2856511ac77e66fded98cf3bb47340dd c39282d88a196909c30522b2380f3092
 issue 464bc7de-09bf-493b-9b6d-8feaff7b0f30 18 6890889436
  title 8ab448cd6f545a36b15f206742f9e146
  body 9897fe4a8be8557ad8819af0c1a33bb4
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804800 0
+ comment 8ecee3eb2d525eddd9066f39c1e3c2ec468bbe89 7549072078 ce1a052e08aa827778ebc1444e6bed4f c39282d88a196909c30522b2380f3092
 issue 480235e8-c955-4e8d-a27e-c5739935a141 19 6890889593
  title 61763a825da89fdef20b04dceb2c3e40
  body 036bf692d1fb3a82da3ddcb9ac2fd7c8
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804800 0
+ comment 3d152095a27783f7a9eab4cc84e9046735c4f21d 7549072940 1b1df44e7398e4a7f4529dbe39fd85e4 c39282d88a196909c30522b2380f3092
 issue 6095bd50-b1f4-4155-8cd4-b9e9a2be96ab 20 6890889865
  title 1d976a2bd7400a54b1ca8d03753d2119
  body a8c9c61524ef310822ee72338487a625
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804801 0
+ comment b7dfa6345d58015ed9ef76e37795a077783777de 7549073831 24347dea6aa5e6cca09899a5fcc62e59 c39282d88a196909c30522b2380f3092
 issue 91f3f3cf-a108-4ede-b0ae-88aea7789d72 21 6890890098
  title 83362e4845bb0dc1f4b6f8584ebda278
  body ebd2df73c8e51849b1232c1bb5f2147f
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804802 0
+ comment f9cc0dfa3e642be3a9f09752d91df5ac84dc9d2c 7549074687 ed32dce8a81e2bfb3163515e6027d990 c39282d88a196909c30522b2380f3092
 issue e1a93ca1-9ecd-4ab8-9e1f-45e7f80fdb91 22 6890890300
  title d5caa6742a30a08f1f6e8bd9d1d25388
  body 2c07f45affbc94c440d3ff4a106e8f1c
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804802 0
+ comment d10cd058133b16bbc34db38139fc7943c2c6b3af 7549075651 d562c2d4a93d978a3a5308ae0ab62b11 c39282d88a196909c30522b2380f3092
 issue 810c783a-8fe3-4f11-984c-df1560f88e22 23 6890890560
  title f4de5db90938236991987fcc107776e7
  body e3b0c44298fc1c149afbf4c8996fb924
@@ -195,63 +245,86 @@ issue 810c783a-8fe3-4f11-984c-df1560f88e22 23 6890890560
  labels priority:critical status:backlog
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804803 0
 issue 351720e4-692f-4f26-b400-828561f8ada5 24 6890890776
  title a3cd627c8cac481ec3c744203512bca6
  body abd420af45676dd066689d386f2be9a1
- state open
+ state closed duplicate
  labels ai feature status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804804 0
+ comment 62eaf7a4c6869e7ceaa5b67796b0d62370569d1f 7549076569 f970b8ab18f93db814bc6ff9780e6715 c39282d88a196909c30522b2380f3092
 issue 88ca2c28-a6b8-4dbb-9c49-68937b00fc1e 25 6890890983
  title d7522e976dd6212166a01408977052ea
  body 74287b8bdd76e02526369c4fa8678c9c
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804805 0
+ comment 68717ff9cbdfce746e3ec018ac9f9bce5c104dd0 7549077502 3a33e82cedfd2774d6ff36c412d0e44a c39282d88a196909c30522b2380f3092
 issue 7ca25998-dc20-4558-9c68-0ded2de9a20a 26 6890891186
  title bf6fec59c50c1459d6ae57552dca5f74
  body 5cf52b2bbf7509c43a3c59abda9ca5ca
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804805 0
+ comment 42b446ded0a6ad7403b5d2f5d36f93ead178edc6 7549078350 7477ef7b0eebd91a948c55017e753d44 c39282d88a196909c30522b2380f3092
 issue 8d9f105d-ce9f-4d1f-b3d4-a052122d99b4 27 6890891366
  title b327b4f65e897733288f1acb00eaebd0
  body dfaf592c6d9cef4873caeb8c9e5b23f0
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804806 0
+ comment 77eaceac2f848561b7606d30e622c9a524261e58 7549079215 29f7bb98685b7bf25acf8eef44d55598 c39282d88a196909c30522b2380f3092
 issue 2036daba-249f-406e-bd04-dbd640fec589 28 6890891529
  title fd456571a8a7a091f0a709b4b86f1069
  body 1d7eb0c9fe114a5ecc5451d9aed39271
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804807 0
+ comment 29fee1778f5c65b56266930742cd4b9842a86f6e 7549080107 f6d4069f6e59079fe77927dfe55815be c39282d88a196909c30522b2380f3092
 issue de497792-7d55-41ca-bfc1-246f43c0d56e 29 6890891702
  title a129b62af83d865b4aee93fdf88aa6fd
  body a7878b95da3f23aac57a2dd95233e83d
- state open
+ state closed duplicate
  labels ai status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804808 0
+ comment 7daf360712245c429ddf79ba5942f4d33da51161 7549080928 443dc79c37ee783baa4e893611068f2b c39282d88a196909c30522b2380f3092
 issue e4881e5c-c010-47a6-9ff0-46812c24bb58 30 6890891881
  title 448d5e49129e2db8eb58500632b28794
  body 5f751ea2797158bfd713d866734ddbbd
- state open
+ state closed not_planned
  labels ai status:backlog
  assignees
  header ecba217401c805e27e678be41817da04
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796804808 0
+ comment ad8f23aee531baa0f162ea4952f090771cf0c482 7549081750 294fc12d2d33eb6e4a50eee981c99fae c39282d88a196909c30522b2380f3092
 issue 388c02ae-c764-459f-8776-154c4e541d45 31 6890892084
  title 940568d5b9ad2c91e266d14fff9e0791
  body 4a4b4738c428f88ddd366f10416266c7
@@ -259,7 +332,9 @@ issue 388c02ae-c764-459f-8776-154c4e541d45 31 6890892084
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804809 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804811 1
  comment 281395ffed24584ec40738fd76b955193f8b9ee8 7545060311 c0cfe9ae22ff474a2b81eabc4631daf2 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 418f809b-7d95-4191-bab5-1e628053c363 32 6890892860
  title 97bda76cee1581be6fd9382d143e5528
@@ -268,7 +343,9 @@ issue 418f809b-7d95-4191-bab5-1e628053c363 32 6890892860
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804812 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804814 1
  comment 18f81f24d90d553991ade777adcbd8117298bd5b 7545061498 a77356d7727d689c78fb333ff84b8495 a8173115ed48b85d8a0bed9d3c5d49b2
 issue b5fbf627-a26a-45d9-aab0-56ffbb485692 33 6890893662
  title d02886799de97b04ee7f0df321d0a9ae
@@ -277,7 +354,9 @@ issue b5fbf627-a26a-45d9-aab0-56ffbb485692 33 6890893662
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804814 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804817 1
  comment 227dde46eac70ba3de0a513b02044c6a61e37856 7545062555 e7ae11f3c39bb51ccc21e1f0164c48c5 a8173115ed48b85d8a0bed9d3c5d49b2
 issue facb9b26-1a0a-42e7-b660-63472a99dfb7 34 6890894423
  title 4ec2d24f474757e772030e0c49883ac9
@@ -286,7 +365,9 @@ issue facb9b26-1a0a-42e7-b660-63472a99dfb7 34 6890894423
  labels ai status:in-progress
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804817 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804819 1
  comment 18f653f6b2e7f82344c02ef7e1ce910e0e83d2d6 7545063458 b168ebbb8d0902960eebc32b62a4c939 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 33a3aff6-b0f1-4736-9181-f83805e274d5 35 6890895123
  title de0939b74efbb6b02963119aeffd553b
@@ -295,7 +376,9 @@ issue 33a3aff6-b0f1-4736-9181-f83805e274d5 35 6890895123
  labels ai bug priority:high status:in-progress tui
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804820 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804823 1
  comment a27526183c8c47ac137fd4d1e0cdaad1208c63ac 7545064604 74f0be8495d5c991b715aba3dd4b2e3c a8173115ed48b85d8a0bed9d3c5d49b2
 issue 8f2922b1-9471-4c27-aa77-03b211643585 36 6890896117
  title e66f2baac3f5e4d78565937e3334ebef
@@ -304,7 +387,9 @@ issue 8f2922b1-9471-4c27-aa77-03b211643585 36 6890896117
  labels ai tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804823 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804826 1
  comment 9878558344877178baca0d470adbfc1de54ad9d6 7545065673 0eeab4ab29392b494e255d07d85c50cf a8173115ed48b85d8a0bed9d3c5d49b2
 issue e32ca0ba-8922-4a3e-9f26-33123fd61faf 37 6890896884
  title 674de06c489fa923ec9dd5ebc83da3d8
@@ -313,7 +398,9 @@ issue e32ca0ba-8922-4a3e-9f26-33123fd61faf 37 6890896884
  labels ai bug priority:high status:in-progress tui
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804826 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804829 1
  comment 6da7c687e976e81c6c129e06e94976c4206b5c34 7545066833 37e8202d61e7eb714f127c4530ce078e a8173115ed48b85d8a0bed9d3c5d49b2
 issue 6db002be-b8e3-4924-9a30-b1c8a10048ec 38 6890897987
  title 1f15c09a887c62aab36cb93fb4fc6b5e
@@ -322,7 +409,9 @@ issue 6db002be-b8e3-4924-9a30-b1c8a10048ec 38 6890897987
  labels ai bug priority:high status:in-progress tui
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804830 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804835 1
  comment 972945714674d78982502f2eb302cd3958bdb598 7545068947 e595b1795f94826e8f4e1d874211bedc a8173115ed48b85d8a0bed9d3c5d49b2
 issue ac33bceb-5c91-470c-85b4-173cf737fa30 39 6890899502
  title 0aa06f2fea263adc69efb09fe35c58b4
@@ -331,7 +420,9 @@ issue ac33bceb-5c91-470c-85b4-173cf737fa30 39 6890899502
  labels ai status:in-progress tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804835 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804838 1
  comment d8925ecf23d35f261f53cca9ecf46b8ba0fe80f8 7545069996 50a0bc1acc5887000d89dcb219500e65 a8173115ed48b85d8a0bed9d3c5d49b2
 issue 4cb6b8dd-44f0-47e9-807b-a5c3c26e428d 40 6890900324
  title 8ed73ae32d2e737857b7d1907df83f8c
@@ -340,27 +431,139 @@ issue 4cb6b8dd-44f0-47e9-807b-a5c3c26e428d 40 6890900324
  labels ai bug priority:high status:in-progress tui
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
- seen 1796804838 0
+ rtotal 0
+ hubreact e3b0c44298fc1c149afbf4c8996fb924
+ seen 1796804842 1
  comment 39f96312f38a55b3d997721821b90dabfdbf4053 7545071480 44d186372d1af6df35b819753c2f7a5d a8173115ed48b85d8a0bed9d3c5d49b2
-rel 4 0 - 3 -
-rel 5 0 - 3 -
-rel 6 0 - 4 -
-rel 7 0 - - 3,4,5,6
-rel 9 0 - 8,10,12,13,14,32 -
-rel 10 0 - 33 32
-rel 11 0 - - 8,9,10,12,13,14
-rel 12 0 - 32 33
-rel 13 0 - - 31
-rel 14 0 - - 34
-rel 15 0 - - 16,17,18,19,20,21,22
-rel 18 0 - 22 -
-rel 19 0 - 22 -
-rel 20 0 - 18 -
-rel 21 0 - 19,20 -
-rel 22 0 - 16,17 -
-rel 24 0 - - 25,26,27,28,29,30
-rel 26 0 - 25 -
-rel 27 0 - 25 -
-rel 28 0 - 25 -
-rel 29 0 - 27 -
-rel 30 0 - 27 -
+issue fb9356d4-4957-4c0e-ab02-740152c68ce3 42 6893868835
+ title 148f2477d10d7cbaab9e192f6437d14b
+ body 17c0eeff68c9106a95b80599caf6f1e1
+ state open
+ labels ai status:review
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814663 0
+ comment dded1d2d58a6520afe0c8882aeb8eceb98b0cc02 7549082640 e95afe9fc85065659bd2fc5bb1785544 c39282d88a196909c30522b2380f3092
+ comment 048c242ce9dccecb78a57e1bd41646381685291a 7549082962 deb9e675d6ae2f7c0d38d00bf2618d89 c39282d88a196909c30522b2380f3092
+ comment 139646aa4d8e0692af18b0036d8f4d90f2bc0aed 7549083293 d5de800fcbd32b97a4265a18405c9e2c c39282d88a196909c30522b2380f3092
+issue 150652b3-ad8c-437e-86c7-6f0b461a076e 43 6893869797
+ title 6ef3765fb40edae72b7e9faeaafea8fb
+ body c1f31e0dce1d59992ca9a4554db4de4b
+ state open
+ labels ai status:review
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814666 0
+issue 215cac4d-1936-4088-ac50-b64113dcbb4a 44 6893870197
+ title 0bb76d6d915360a5604b4ac129a7b326
+ body 8336b80b4fbd1b2de1f7e9f13929633d
+ state open
+ labels ai pdf-augment priority:high status:ready
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814668 0
+issue 09aaafd3-12bd-40ae-84f5-19733da764a3 45 6893870485
+ title 8160291213cfde5da3dbc87ab85790f2
+ body 44e2e09cb953b353783755935867436b
+ state open
+ labels ai pdf-augment priority:medium status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814669 0
+issue 70b5da64-5f78-4186-8504-99c14faf1a38 46 6893870708
+ title 972fbd314f04454a997ecacf4f0ecadd
+ body 9301c4353fc25bb5d0884dd453d76c6a
+ state open
+ labels ai pdf-augment priority:medium status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814669 0
+issue b6d9329b-9ddf-475e-b35c-ed7087d5b537 47 6893870905
+ title 75e1047b89cb7aa698b29424fb962ee0
+ body 19e4e9c67a7f87f01641e7727cfe0d3c
+ state open
+ labels ai pdf-augment priority:high status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814670 0
+issue d23ac987-f164-482f-bd0e-429ed914957e 48 6893871099
+ title 5e13d0cfe43e3b1cb93d5fdfa4933869
+ body e4560c0899f9e1319879c6399a5b7e02
+ state open
+ labels ai pdf-augment priority:medium status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814671 0
+issue deca8fb3-3373-4609-ab82-bd2d6c160a10 49 6893871303
+ title 2728646caece548acb232bb0dd24336d
+ body 88d3aeea174788e42d70e7576ca2f1b9
+ state open
+ labels ai pdf-augment priority:high status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814671 0
+issue 3f2723e3-f14f-413c-ad1e-8a3cd5cc843c 50 6893871693
+ title 37c666ed3bd514e84302d6720ee9e5c6
+ body f9b2003d3e5257a79910decbc44b0ed2
+ state open
+ labels ai priority:low profiles status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814673 0
+ comment 93a7b39c0a6b0288ca53faaef029ef2d092c7e07 7549086664 11037204ef9ed7c7c633db2cd2b420f7 c39282d88a196909c30522b2380f3092
+issue e7143c80-e0a1-41fb-9898-f1d019c11b5a 51 6893872183
+ title 0f4a932967a1bfb647c27c0c12d1db4c
+ body f62161397bdc6aa601bb97337e2e071a
+ state open
+ labels ai priority:medium profiles status:backlog
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814674 0
+ comment d752150fc2e3b042898cba4a548b43b5634035d3 7549087379 d85258405909132f3a1ad29383665af2 c39282d88a196909c30522b2380f3092
+issue f205a6b9-eede-491d-9527-8152437b4db5 52 6893872678
+ title 7d239647fff9830b8b5373b2efa9f58d
+ body ef2488c76c918e117179e4226bd73c97
+ state open
+ labels ai priority:high profiles status:ready
+ assignees
+ header ecba217401c805e27e678be41817da04
+ seen 1796814676 0
+rel 2 1796804757 0 - -
+rel 3 1796804760 0 - -
+rel 4 1796804763 0 3 -
+rel 5 1796804766 0 3 -
+rel 6 1796804769 0 4 -
+rel 7 1796804773 4 - 3,4,5,6
+rel 8 1796804776 0 - -
+rel 9 1796804780 0 8,10,12,13,14,32 -
+rel 10 1796804782 1 33 32
+rel 11 1796804786 6 - 8,9,10,12,13,14
+rel 12 1796804790 1 32 33
+rel 13 1796804793 1 - 31
+rel 14 1796804796 1 - 34
+rel 15 1796804797 7 - 16,17,18,19,20,21,22
+rel 16 1796804798 0 - -
+rel 17 1796804799 0 - -
+rel 18 1796804800 1 22 -
+rel 19 1796804800 1 22 -
+rel 20 1796804801 1 18 -
+rel 21 1796804802 2 19,20 -
+rel 22 1796804802 2 16,17 -
+rel 23 1796804803 0 - -
+rel 24 1796804804 6 - 25,26,27,28,29,30
+rel 25 1796804805 0 - -
+rel 26 1796804805 1 25 -
+rel 27 1796804806 1 25 -
+rel 28 1796804807 1 25 -
+rel 29 1796804808 1 27 -
+rel 30 1796804808 1 27 -
+rel 31 1796804811 0 - -
+rel 32 1796804814 0 - -
+rel 33 1796804817 0 - -
+rel 34 1796804819 0 - -
+rel 35 1796804823 0 - -
+rel 36 1796804826 0 - -
+rel 37 1796804829 0 - -
+rel 38 1796804835 0 - -
+rel 39 1796804838 0 - -
+rel 40 1796804842 0 - -
