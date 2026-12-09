@@ -170,11 +170,11 @@ pub fn loadProfile(e: *Editor, io: Io, path: []const u8) Allocator.Error!void {
     e.profile_path.clearRetainingCapacity();
     try e.profile_path.appendSlice(e.gpa, path);
     const a = e.profile_arena.allocator();
-    const json = e.dir.readFileAlloc(io, path, a, .limited(max_input)) catch |err| switch (err) {
+    const src = e.dir.readFileAlloc(io, path, a, .limited(max_input)) catch |err| switch (err) {
         error.FileNotFound => return,
         else => return e.setNotice(true, text.read_failed, .{ path, @errorName(err) }),
     };
-    e.profile = zigferd.decodeProfile(a, json) catch |err| switch (err) {
+    e.profile = zigferd.decodeProfile(a, src) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return e.setNotice(true, text.not_a_draft, .{path}),
     };
@@ -311,12 +311,12 @@ test "writing a PDF remembers the number, the buyer and a first seller" {
     const a = arena.allocator();
     var h = try Harness.init();
     defer h.deinit();
-    try loadProfile(h.editor, std.testing.io, "config/profile.json");
+    try loadProfile(h.editor, std.testing.io, "config/profile.ziggy");
     try h.editor.load(try zigferd.decodeJson(a, valid_json), "");
     try h.press(ctrl('p'));
     try h.press(enter);
 
-    const p = try zigferd.decodeProfile(a, try h.read(a, "config/profile.json"));
+    const p = try zigferd.decodeProfile(a, try h.read(a, "config/profile.ziggy"));
     try std.testing.expectEqualStrings("RE 1/2", p.lastInvoiceNumber);
     try std.testing.expectEqualStrings("S", p.seller.name);
     try std.testing.expectEqualStrings("Köln", p.customers[0].city);
@@ -326,7 +326,7 @@ test "writing a PDF remembers the number, the buyer and a first seller" {
     try h.press(ctrl('u'));
     try h.typeText("Neu GmbH");
     try h.press(.{ .codepoint = 'p', .mods = .{ .alt = true } });
-    const again = try zigferd.decodeProfile(a, try h.read(a, "config/profile.json"));
+    const again = try zigferd.decodeProfile(a, try h.read(a, "config/profile.ziggy"));
     try std.testing.expectEqualStrings("Neu GmbH", again.seller.name);
     try std.testing.expectEqualStrings("RE 1/2", again.lastInvoiceNumber);
 }

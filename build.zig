@@ -6,12 +6,17 @@ pub fn build(b: *std.Build) void {
     const linkage = b.option(std.builtin.LinkMode, "linkage", "C library linkage (default: static)") orelse .static;
 
     const xml_mod = b.dependency("xml", .{}).module("xml");
+    const ziggy_mod = b.dependency("ziggy", .{}).module("ziggy");
+    const lib_imports: []const std.Build.Module.Import = &.{
+        .{ .name = "xml", .module = xml_mod },
+        .{ .name = "ziggy", .module = ziggy_mod },
+    };
 
     // --- The library: the only place with invoice logic ---
     // Zig packages depending on zigferd use `dep.module("zigferd")`.
     const mod = b.addModule("zigferd", .{
         .root_source_file = b.path("src/root.zig"),
-        .imports = &.{.{ .name = "xml", .module = xml_mod }},
+        .imports = lib_imports,
     });
     const imports: []const std.Build.Module.Import = &.{.{ .name = "zigferd", .module = mod }};
 
@@ -69,7 +74,7 @@ pub fn build(b: *std.Build) void {
     // --- Tests ---
     const test_step = b.step("test", "Run tests");
     const test_roots = [_]struct { path: []const u8, imports: []const std.Build.Module.Import }{
-        .{ .path = "src/root.zig", .imports = &.{.{ .name = "xml", .module = xml_mod }} },
+        .{ .path = "src/root.zig", .imports = lib_imports },
         .{ .path = "src/c_api.zig", .imports = imports },
         .{ .path = "apps/tui/main.zig", .imports = tui_imports },
     };

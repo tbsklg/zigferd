@@ -17,7 +17,7 @@ pub fn main(init: std.process.Init) !void {
     defer editor.destroy();
     editor.lang = language(env);
     editor.today = today(io);
-    if (try configPath(arena, env, "XDG_CONFIG_HOME", ".config", "profile.json")) |p| try files.loadProfile(editor, io, p);
+    if (try configPath(arena, env, "XDG_CONFIG_HOME", ".config", "profile.ziggy")) |p| try files.loadProfile(editor, io, p);
 
     var args = init.minimal.args.iterate();
     _ = args.skip();

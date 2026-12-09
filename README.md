@@ -30,8 +30,8 @@ front ends over it.
   and German: labels, EN 16931 terms, help texts, which fields §14 UStG
   expects, common units and VAT rates, error messages, number formatting.
 - `src/profile.zig`: master data a front end keeps between invoices (seller,
-  customers, last invoice number) as JSON, and the next consecutive invoice
-  number. Storing it is up to the front end.
+  customers, last invoice number) as [ziggy](https://ziggy-lang.io), and
+  the next consecutive invoice number. Storing it is up to the front end.
 - `src/model.zig`: invoice data model, `Draft` → `Invoice` parsing, VAT
   grouping and totals (all amounts in integer cents to avoid float rounding
   surprises).
@@ -58,6 +58,8 @@ front ends over it.
 
 - [`zig-xml`](https://github.com/ianprime0509/zig-xml) (0BSD) — pure-Zig XML
   reader/writer, pinned in `build.zig.zon`.
+- [`ziggy`](https://github.com/kristoff-it/ziggy) (MIT) — data
+  serialization format for the profile, pinned in `build.zig.zon`.
 - [`libvaxis`](https://github.com/rockorager/libvaxis) (MIT) — terminal UI
   library, used only by the TUI (`apps/tui`), not by the library. `zig build` fetches it
   automatically. The PDF side has no external dependency (no mature Zig PDF
@@ -123,7 +125,7 @@ focused field (with its EN 16931 term). A line's net appears as soon as
 quantity and unit price are entered; net, VAT and gross totals are always
 shown, dimmed while the invoice is incomplete.
 
-Master data lives in `$XDG_CONFIG_HOME/zigferd/profile.json` (default
+Master data lives in `$XDG_CONFIG_HOME/zigferd/profile.ziggy` (default
 `~/.config/…`): writing a PDF records its invoice number and buyer (and the
 seller, the first time); Alt-P saves the current seller. A new invoice
 starts with that seller, today's date and the next invoice number.
