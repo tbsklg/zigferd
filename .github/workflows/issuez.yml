@@ -6,8 +6,7 @@ on:
             assigned, unassigned, milestoned, demilestoned, locked, unlocked]
   issue_comment:
   schedule:
-    - cron: "0 * * * *"
-    - cron: "0 3 * * *"
+    - cron: "17 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -30,40 +29,14 @@ concurrency:
 
 jobs:
   mirror:
+    if: ${{ !github.event.issue.pull_request }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-
-      - name: The event's issue
-        if: >-
-          github.event_name == 'issues' ||
-          (github.event_name == 'issue_comment' && !github.event.issue.pull_request)
-        uses: EuroZig/issuez-sync@v1.1.2
+      - uses: EuroZig/issuez-sync@v1.1.2
         with:
           version: '0.8.0'
-          mode: issue
-          issue: ${{ github.event.issue.html_url }}
-
-      - name: Hourly, what changed
-        if: github.event.schedule == '0 * * * *'
-        uses: EuroZig/issuez-sync@v1.1.2
-        with:
-          version: '0.8.0'
-          mode: incremental
-
-      - name: Daily, every issue
-        if: github.event.schedule == '0 3 * * *'
-        uses: EuroZig/issuez-sync@v1.1.2
-        with:
-          version: '0.8.0'
-          mode: full
-
-      - name: By hand
-        if: github.event_name == 'workflow_dispatch'
-        uses: EuroZig/issuez-sync@v1.1.2
-        with:
-          version: '0.8.0'
-          mode: ${{ inputs.mode }}
-          issue: ${{ inputs.issue }}
-          dry-run: ${{ inputs.dry-run }}
+          mode: ${{ github.event.issue && 'issue' || inputs.mode || 'incremental' }}
+          issue: ${{ github.event.issue.html_url || inputs.issue }}
+          dry-run: ${{ inputs.dry-run || false }}
