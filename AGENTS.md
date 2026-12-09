@@ -74,9 +74,10 @@ files, a `tasks/` folder, or a forge's issue tracker.
 
 1. **Find:** before creating an issue, check for an existing one with
    `list_issues`, `search_issues` and `show_issue`.
-2. **Create:** label every issue you create `ai`. A feature is a parent
-   issue with one sub-issue per step (`parent`), ordered with `blocked_by`;
-   the plan lives in these issues.
+2. **Create:** label every issue you create `ai`. Write it as a user story
+   that delivers something usable through every layer it needs, with its
+   tests and docs. Group related stories with a label, not a parent issue,
+   and avoid `blocked_by`.
 3. **Work:** move `workflow` along (backlog → ready → in-progress →
    review) and record decisions and progress with `comment_issue`.
 4. **Commit:** subject `<area>: <what changed> (<issue short ID>)`, e.g.
