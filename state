@@ -6,7 +6,6 @@ cursor 0
 lastrun 1796804750
 listed 1796804750
 full 1796804750
-pending 810c783a-8fe3-4f11-984c-df1560f88e22 1796804803 github-actions[bot] 41898282
 issue 5823699e-3749-497e-966b-9438c2412086 2 6890877267
  title 06a1c1e9def9d42c4779031a180c7d8e
  body 9bf753404f0e1d2d62ee7ea24a16f408
@@ -189,3 +188,11 @@ issue e1a93ca1-9ecd-4ab8-9e1f-45e7f80fdb91 22 6890890300
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
  seen 1796804802 0
+issue 810c783a-8fe3-4f11-984c-df1560f88e22 23 6890890560
+ title f4de5db90938236991987fcc107776e7
+ body e3b0c44298fc1c149afbf4c8996fb924
+ state open
+ labels priority:critical status:backlog
+ assignees
+ header 00cb2cab1c9153680f73fe28cf9fb53e
+ seen 1796804803 0
