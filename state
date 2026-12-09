@@ -100,7 +100,7 @@ issue cead087c-7600-4392-8183-82cfdc9f5411 11 6890885039
 issue e1fa3b07-b63e-465b-b605-4690ac06439f 12 6890886000
  title 0e5f4de1f43a3d1aca501b80e7907e02
  body 78a41cf018c8d3fd88a805bb0ba7242b
- state open
+ state closed completed
  labels ai priority:high status:backlog tui ux
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
