@@ -291,7 +291,7 @@ issue facb9b26-1a0a-42e7-b660-63472a99dfb7 34 6890894423
 issue 33a3aff6-b0f1-4736-9181-f83805e274d5 35 6890895123
  title de0939b74efbb6b02963119aeffd553b
  body a346b063fe2df5500866c3015dc00ea6
- state open
+ state closed completed
  labels ai bug priority:high status:in-progress tui
  assignees
  header 00cb2cab1c9153680f73fe28cf9fb53e
