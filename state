@@ -2,7 +2,7 @@ issuez-mirror 1
 url github:tbsklg/zigferd
 host github.com
 account github-actions[bot] 41898282
-cursor 1796817048
+cursor 1796818461
 lastrun 1796818216
 listed 1796818216
 full 1796804750
@@ -436,8 +436,8 @@ issue 4cb6b8dd-44f0-47e9-807b-a5c3c26e428d 40 6890900324
  seen 1796804842 1
  comment 39f96312f38a55b3d997721821b90dabfdbf4053 7545071480 44d186372d1af6df35b819753c2f7a5d a8173115ed48b85d8a0bed9d3c5d49b2
 issue fb9356d4-4957-4c0e-ab02-740152c68ce3 42 6893868835
- title 148f2477d10d7cbaab9e192f6437d14b
- body 17c0eeff68c9106a95b80599caf6f1e1
+ title 6b4d0963ed440f2dd2b98d62ce9363ca
+ body 26baaaaf236400a7e0c369b15a8ef547
  state open
  labels ai status:review
  assignees
@@ -449,8 +449,8 @@ issue fb9356d4-4957-4c0e-ab02-740152c68ce3 42 6893868835
  comment 048c242ce9dccecb78a57e1bd41646381685291a 7549082962 deb9e675d6ae2f7c0d38d00bf2618d89 c39282d88a196909c30522b2380f3092
  comment 139646aa4d8e0692af18b0036d8f4d90f2bc0aed 7549083293 d5de800fcbd32b97a4265a18405c9e2c c39282d88a196909c30522b2380f3092
 issue 150652b3-ad8c-437e-86c7-6f0b461a076e 43 6893869797
- title 6ef3765fb40edae72b7e9faeaafea8fb
- body c1f31e0dce1d59992ca9a4554db4de4b
+ title abb34a124e1e2fb60143a4de28639bb4
+ body 1e88ce6083a4001d6d2466a091e29dfe
  state open
  labels ai status:review
  assignees
@@ -458,9 +458,10 @@ issue 150652b3-ad8c-437e-86c7-6f0b461a076e 43 6893869797
  rtotal 0
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796814666 0
+ comment d76a45d968b43e55e89c26b880d0fc98addd58f0 7550636813 958c41379c2f27d0daadfbc24ffc9c85 c39282d88a196909c30522b2380f3092
 issue 215cac4d-1936-4088-ac50-b64113dcbb4a 44 6893870197
- title 0bb76d6d915360a5604b4ac129a7b326
- body 77cdca2e0f9af7c9ce23a8e9e02a6ac8
+ title bd78cb18f607a2611efea7fffb15cdf9
+ body 849012bf2d45c916cf658cfbcd3e650b
  state open
  labels ai pdf-augment priority:high status:ready
  assignees
@@ -469,8 +470,8 @@ issue 215cac4d-1936-4088-ac50-b64113dcbb4a 44 6893870197
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796817042 0
 issue 09aaafd3-12bd-40ae-84f5-19733da764a3 45 6893870485
- title 8160291213cfde5da3dbc87ab85790f2
- body 1550b535b49ad1d8185ab4d368942939
+ title f6412908f66141df749f0e50f1527464
+ body 7998b1a84a424664214dca2ca300b5b6
  state open
  labels ai pdf-augment priority:medium status:backlog
  assignees
@@ -479,8 +480,8 @@ issue 09aaafd3-12bd-40ae-84f5-19733da764a3 45 6893870485
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796817043 0
 issue 70b5da64-5f78-4186-8504-99c14faf1a38 46 6893870708
- title 972fbd314f04454a997ecacf4f0ecadd
- body b2a7badedf36f337c513e5274bbb5295
+ title 84fed19599b01a2c99e64c1c2ccc6d3e
+ body 69317ca2232f20aae4063acc507e8b29
  state open
  labels ai pdf-augment priority:medium status:backlog
  assignees
@@ -489,8 +490,8 @@ issue 70b5da64-5f78-4186-8504-99c14faf1a38 46 6893870708
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796817044 0
 issue b6d9329b-9ddf-475e-b35c-ed7087d5b537 47 6893870905
- title 75e1047b89cb7aa698b29424fb962ee0
- body 2a8fcdfc578c799e7fdaa1447615beda
+ title bd5e1a816857114772caaf17aa9ef669
+ body 5d07471350f715c13cbcfd5e19a8f537
  state open
  labels ai pdf-augment priority:high status:backlog
  assignees
@@ -499,8 +500,8 @@ issue b6d9329b-9ddf-475e-b35c-ed7087d5b537 47 6893870905
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796817044 0
 issue d23ac987-f164-482f-bd0e-429ed914957e 48 6893871099
- title 5e13d0cfe43e3b1cb93d5fdfa4933869
- body 8930ff72963fae4213374da86907e36d
+ title 11c6b982932a02b6b272000b664dab60
+ body 8122c3a09413b738328090808760459d
  state open
  labels ai pdf-augment priority:medium status:backlog
  assignees
@@ -509,8 +510,8 @@ issue d23ac987-f164-482f-bd0e-429ed914957e 48 6893871099
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796817045 0
 issue deca8fb3-3373-4609-ab82-bd2d6c160a10 49 6893871303
- title 2728646caece548acb232bb0dd24336d
- body b63f909c40c74ca73cdd4f006a830a72
+ title d8ab34ab5cd0e5079423544ab0378690
+ body a35c04639aa622d7c485d98eed625bdc
  state open
  labels ai pdf-augment priority:high status:backlog
  assignees
@@ -519,8 +520,8 @@ issue deca8fb3-3373-4609-ab82-bd2d6c160a10 49 6893871303
  hubreact e3b0c44298fc1c149afbf4c8996fb924
  seen 1796817046 0
 issue 3f2723e3-f14f-413c-ad1e-8a3cd5cc843c 50 6893871693
- title 37c666ed3bd514e84302d6720ee9e5c6
- body 99004f9213e1b7dfdfe86fda2ea3d94a
+ title db13ab4f05d882bd527f0caa2bd5f7c8
+ body 250f7400fa55306f609d2c83e9bec06c
  state open
  labels ai priority:low profiles status:backlog
  assignees
@@ -530,8 +531,8 @@ issue 3f2723e3-f14f-413c-ad1e-8a3cd5cc843c 50 6893871693
  seen 1796817047 1
  comment 93a7b39c0a6b0288ca53faaef029ef2d092c7e07 7549086664 11037204ef9ed7c7c633db2cd2b420f7 c39282d88a196909c30522b2380f3092
 issue e7143c80-e0a1-41fb-9898-f1d019c11b5a 51 6893872183
- title 0f4a932967a1bfb647c27c0c12d1db4c
- body 3f42eac55f29791b86028b2201ba9d09
+ title fbb7758a857f35f1ee308b906df57a03
+ body 049946c7ba807cccfe77f16de7351dc4
  state open
  labels ai priority:medium profiles status:backlog
  assignees
@@ -541,8 +542,8 @@ issue e7143c80-e0a1-41fb-9898-f1d019c11b5a 51 6893872183
  seen 1796817048 1
  comment d752150fc2e3b042898cba4a548b43b5634035d3 7549087379 d85258405909132f3a1ad29383665af2 c39282d88a196909c30522b2380f3092
 issue f205a6b9-eede-491d-9527-8152437b4db5 52 6893872678
- title 7d239647fff9830b8b5373b2efa9f58d
- body 13627da4d969df284303a27ba6853694
+ title d826b43c287a53c502966b4683065cf0
+ body bdf1ef1c4944efe804aa66a47fd8f8d8
  state open
  labels ai priority:high profiles status:ready
  assignees
