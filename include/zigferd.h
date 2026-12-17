@@ -1,6 +1,6 @@
 /* zigferd: create ZUGFeRD / Factur-X (BASIC) e-invoices.
  *
- * Input is invoice JSON (see README.md). All output buffers are owned by
+ * Input is invoice JSON (see docs/library.md). All output buffers are owned by
  * the caller and must be released with zigferd_free(data, len). Functions
  * returning int return 0 on success or a status code; pass it to
  * zigferd_error_name / zigferd_error_message. Status codes are stable.
