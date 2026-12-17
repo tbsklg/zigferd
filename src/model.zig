@@ -251,6 +251,7 @@ pub const ParseError = error{
     InvalidUnitPrice,
     InvalidTaxRate,
     AmountTooLarge,
+    InvalidZiggy,
 } || Allocator.Error;
 
 const default_currency = "EUR";
@@ -447,6 +448,7 @@ pub fn message(e: ParseError) [:0]const u8 {
         error.InvalidUnitPrice => "Unit price must be between 0 and 1e9.",
         error.InvalidTaxRate => "VAT rate must be between 0 and 100.",
         error.AmountTooLarge => "Line amount is too large.",
+        error.InvalidZiggy => "The input is not a valid ziggy document.",
     };
 }
 

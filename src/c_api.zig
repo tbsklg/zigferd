@@ -36,6 +36,7 @@ const codes = [_]zigferd.ParseError{
     error.MissingQuantity,
     error.MissingUnitPrice,
     error.MissingTaxRate,
+    error.InvalidZiggy,
 };
 
 comptime {

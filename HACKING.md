@@ -27,8 +27,8 @@ front ends over it.
   German: labels, EN 16931 terms, help texts, which fields §14 UStG expects,
   common units and VAT rates, error messages, number formatting.
 - `src/profile.zig`: master data a front end keeps between invoices (seller,
-  customers, last invoice number) as JSON, and the next consecutive invoice
-  number. Storing it is up to the front end.
+  customers, last invoice number) as [ziggy](https://ziggy-lang.io), and the
+  next consecutive invoice number. Storing it is up to the front end.
 - `src/xml.zig`: Cross Industry Invoice (CII) XML at the Factur-X BASIC
   profile, built with the `zig-xml` streaming writer.
 - `src/pdf_builder.zig`: a small PDF object model with automatic object
@@ -49,10 +49,12 @@ front ends over it.
 
 - [`zig-xml`](https://github.com/ianprime0509/zig-xml) (0BSD): pure-Zig XML
   reader/writer, pinned in `build.zig.zon`.
+- [`ziggy`](https://github.com/kristoff-it/ziggy) (MIT): data serialization
+  format for the profile, pinned in `build.zig.zon`.
 - [`libvaxis`](https://github.com/rockorager/libvaxis) (MIT): terminal UI
   library, used only by the TUI, not by the library.
 
-`zig build` fetches both. The PDF side has no external dependency: no mature
+`zig build` fetches them. The PDF side has no external dependency: no mature
 Zig PDF library supports PDF/A-3 embedded files for `wasm32-freestanding`.
 
 ## Build and test

@@ -40,7 +40,7 @@ shown, dimmed while the invoice is incomplete.
 
 ## Master data and recovery
 
-- Master data lives in `$XDG_CONFIG_HOME/zigferd/profile.json` (default
+- Master data lives in `$XDG_CONFIG_HOME/zigferd/profile.ziggy` (default
   `~/.config/…`). Writing a PDF records its invoice number and buyer (and the
   seller, the first time); Alt-P saves the current seller. A new invoice
   starts with that seller, today's date and the next invoice number.

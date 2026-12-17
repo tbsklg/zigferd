@@ -273,7 +273,7 @@ pub fn problemField(e: ParseError) ?Field {
         error.MissingQuantity, error.InvalidQuantity, error.AmountTooLarge => .item_quantity,
         error.MissingUnitPrice, error.InvalidUnitPrice => .item_unit_price,
         error.MissingTaxRate, error.InvalidTaxRate => .item_tax_rate,
-        error.NoItems, error.TooManyItems, error.InvalidJson, error.OutOfMemory => null,
+        error.NoItems, error.TooManyItems, error.InvalidJson, error.InvalidZiggy, error.OutOfMemory => null,
     };
 }
 
@@ -306,6 +306,7 @@ pub fn message(e: ParseError, lang: Lang) [:0]const u8 {
             error.InvalidUnitPrice => "Der Einzelpreis muss zwischen 0 und 1e9 liegen.",
             error.InvalidTaxRate => "Der Umsatzsteuersatz muss zwischen 0 und 100 liegen.",
             error.AmountTooLarge => "Der Positionsbetrag ist zu groß.",
+            error.InvalidZiggy => "Die Eingabe ist kein gültiges Ziggy-Dokument.",
         },
     };
 }

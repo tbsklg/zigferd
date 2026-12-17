@@ -2,6 +2,7 @@
 //! customers and the last invoice number. Only the format and the rules
 //! live here; storing it is up to the front end.
 const std = @import("std");
+const ziggy = @import("ziggy");
 const model = @import("model.zig");
 const Allocator = std.mem.Allocator;
 const DraftParty = model.DraftParty;
@@ -14,18 +15,24 @@ pub const Profile = struct {
     customers: []const DraftParty = &.{},
 };
 
-pub fn decodeProfile(a: Allocator, json: []const u8) model.ParseError!Profile {
-    return std.json.parseFromSliceLeaky(Profile, a, json, .{
-        .ignore_unknown_fields = true,
-        .allocate = .alloc_always,
+/// Unknown fields are rejected: the profile is only written by us, so one
+/// is a typo in a hand edit.
+pub fn decodeProfile(a: Allocator, src: []const u8) model.ParseError!Profile {
+    var meta: ziggy.Deserializer.Meta = .init;
+    return ziggy.deserializeLeaky(Profile, a, try a.dupeSentinel(u8, src, 0), &meta, .{
+        .copy_strings = .always,
     }) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return error.InvalidJson,
+        else => return error.InvalidZiggy,
     };
 }
 
 pub fn encodeProfile(a: Allocator, p: Profile) Allocator.Error![]u8 {
-    return std.json.Stringify.valueAlloc(a, p, .{ .whitespace = .indent_2 });
+    var out: std.Io.Writer.Allocating = .init(a);
+    // Allocating writers fail only when out of memory.
+    ziggy.serialize(p, .{}, &out.writer) catch return error.OutOfMemory;
+    out.writer.writeByte('\n') catch return error.OutOfMemory;
+    return out.toOwnedSlice();
 }
 
 /// The customer list with `buyer` first: an existing entry with the same
@@ -151,7 +158,7 @@ test "customers are remembered without duplicates and found by prefix" {
     try std.testing.expectEqual(@as(usize, 2), (try findCustomers(a, list, "")).len);
 }
 
-test "profile round-trips through JSON" {
+test "profile round-trips through ziggy" {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
     const a = arena.allocator();
@@ -159,5 +166,7 @@ test "profile round-trips through JSON" {
     const again = try decodeProfile(a, try encodeProfile(a, p));
     try std.testing.expectEqualStrings("Muster GmbH", again.seller.name);
     try std.testing.expectEqualStrings("K", again.customers[0].name);
-    try std.testing.expectError(error.InvalidJson, decodeProfile(a, "[]"));
+    try std.testing.expectEqualStrings("", (try decodeProfile(a, "")).seller.name);
+    try std.testing.expectError(error.InvalidZiggy, decodeProfile(a, "[]"));
+    try std.testing.expectError(error.InvalidZiggy, decodeProfile(a, ".currency = \"EUR\", .colour = \"red\","));
 }
