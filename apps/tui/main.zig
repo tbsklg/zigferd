@@ -85,4 +85,5 @@ fn fail(io: std.Io, path: []const u8, why: []const u8) noreturn {
 
 test {
     _ = Editor;
+    _ = @import("layout.zig");
 }

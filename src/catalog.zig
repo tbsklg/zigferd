@@ -77,6 +77,10 @@ pub const Field = enum {
     due_date,
     currency,
     buyer_reference,
+    order_reference,
+    contract_reference,
+    period_start,
+    period_end,
     note,
     seller_name,
     seller_street,
@@ -97,6 +101,8 @@ pub const Field = enum {
     item_unit,
     item_unit_price,
     item_tax_rate,
+    item_period_start,
+    item_period_end,
 };
 
 pub const FieldInfo = struct {
@@ -144,6 +150,21 @@ pub fn fieldInfo(f: Field) FieldInfo {
             .term = "BT-10",
             .help = .{ .en = "Reference given by the buyer; for public-sector buyers the Leitweg-ID.", .de = "Referenz des Käufers; bei öffentlichen Auftraggebern die Leitweg-ID." },
         },
+        .order_reference => .{
+            .label = .{ .en = "Order number", .de = "Bestellnummer" },
+            .term = "BT-13",
+            .help = .{ .en = "The buyer's order number; many buyers only pay invoices that name it.", .de = "Bestellnummer des Käufers; viele Käufer bezahlen nur Rechnungen, die sie nennen." },
+            .hint = .{ .en = "e.g. PO-4711", .de = "z. B. PO-4711" },
+        },
+        .contract_reference => .{
+            .label = .{ .en = "Contract number", .de = "Vertragsnummer" },
+            .term = "BT-12",
+            .help = .{ .en = "Number of the contract this invoice is based on, e.g. a maintenance contract.", .de = "Nummer des Vertrags, auf dem die Rechnung beruht, z. B. ein Wartungsvertrag." },
+        },
+        .period_start => period(.start, "BT-73"),
+        .period_end => period(.end, "BT-74"),
+        .item_period_start => period(.start, "BT-134"),
+        .item_period_end => period(.end, "BT-135"),
         .note => .{
             .label = .{ .en = "Note", .de = "Bemerkung" },
             .term = "BT-22",
@@ -203,6 +224,26 @@ pub fn fieldInfo(f: Field) FieldInfo {
             .term = "BT-152",
             .help = .{ .en = "VAT rate in percent; in Germany 19, 7 or 0.", .de = "Umsatzsteuersatz in Prozent; in Deutschland 19, 7 oder 0." },
             .requirement = .required,
+        },
+    };
+}
+
+const PeriodEnd = enum { start, end };
+
+fn period(which: PeriodEnd, term: []const u8) FieldInfo {
+    const hint: Text = .{ .en = "DD.MM.YYYY", .de = "TT.MM.JJJJ" };
+    return switch (which) {
+        .start => .{
+            .label = .{ .en = "Period from", .de = "Zeitraum von" },
+            .term = term,
+            .help = .{ .en = "First day of the service period; the invoice must say when the service was performed (§14 Abs. 4 Nr. 6 UStG).", .de = "Erster Tag des Leistungszeitraums; die Rechnung muss den Zeitpunkt der Leistung nennen (§14 Abs. 4 Nr. 6 UStG)." },
+            .hint = hint,
+        },
+        .end => .{
+            .label = .{ .en = "Period to", .de = "Zeitraum bis" },
+            .term = term,
+            .help = .{ .en = "Last day of the service period; not before its first day.", .de = "Letzter Tag des Leistungszeitraums; nicht vor dem ersten Tag." },
+            .hint = hint,
         },
     };
 }
@@ -273,6 +314,10 @@ pub fn problemField(e: ParseError) ?Field {
         error.MissingQuantity, error.InvalidQuantity, error.AmountTooLarge => .item_quantity,
         error.MissingUnitPrice, error.InvalidUnitPrice => .item_unit_price,
         error.MissingTaxRate, error.InvalidTaxRate => .item_tax_rate,
+        error.InvalidPeriodStart => .period_start,
+        error.InvalidPeriodEnd, error.PeriodEndBeforeStart => .period_end,
+        error.InvalidItemPeriodStart => .item_period_start,
+        error.InvalidItemPeriodEnd, error.ItemPeriodEndBeforeStart => .item_period_end,
         error.NoItems, error.TooManyItems, error.InvalidJson, error.InvalidZiggy, error.OutOfMemory => null,
     };
 }
@@ -307,6 +352,12 @@ pub fn message(e: ParseError, lang: Lang) [:0]const u8 {
             error.InvalidTaxRate => "Der Umsatzsteuersatz muss zwischen 0 und 100 liegen.",
             error.AmountTooLarge => "Der Positionsbetrag ist zu groß.",
             error.InvalidZiggy => "Die Eingabe ist kein gültiges Ziggy-Dokument.",
+            error.InvalidPeriodStart => "Der Beginn des Leistungszeitraums muss ein gültiges Datum sein, z. B. 01.03.2026.",
+            error.InvalidPeriodEnd => "Das Ende des Leistungszeitraums muss ein gültiges Datum sein, z. B. 31.03.2026.",
+            error.PeriodEndBeforeStart => "Der Leistungszeitraum darf nicht vor seinem Beginn enden.",
+            error.InvalidItemPeriodStart => "Der Beginn des Zeitraums muss ein gültiges Datum sein, z. B. 01.03.2026.",
+            error.InvalidItemPeriodEnd => "Das Ende des Zeitraums muss ein gültiges Datum sein, z. B. 31.03.2026.",
+            error.ItemPeriodEndBeforeStart => "Der Zeitraum darf nicht vor seinem Beginn enden.",
         },
     };
 }

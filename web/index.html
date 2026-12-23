@@ -25,7 +25,7 @@
   th { text-align:left; font-size:11px; color:var(--muted); font-weight:600; padding:4px; }
   td { padding:3px 4px; }
   td input { padding:5px 6px; }
-  .items td:nth-child(1){ width:40%; }
+  .items td:nth-child(1){ width:30%; }
   button { font:inherit; cursor:pointer; border-radius:5px; border:1px solid var(--border); background:#fff; padding:7px 12px; }
   button.primary { background:var(--accent); border-color:var(--accent-d); color:#fff; font-weight:600; }
   button.primary:hover { background:var(--accent-d); }
@@ -60,6 +60,10 @@
         <label><span>Issue date *</span><input type="date" name="issueDate" value="2024-06-01" required></label>
         <label><span>Due date</span><input type="date" name="dueDate" value="2024-06-30"></label>
         <label><span>Buyer reference</span><input name="buyerReference" value="PO-42"></label>
+        <label><span>Order number</span><input name="orderReference" value=""></label>
+        <label><span>Contract number</span><input name="contractReference" value=""></label>
+        <label><span>Period from</span><input type="date" name="billingPeriodStart" value=""></label>
+        <label><span>Period to</span><input type="date" name="billingPeriodEnd" value=""></label>
       </div>
       <label><span>Note</span><textarea name="note">Zahlbar innerhalb von 30 Tagen ohne Abzug.</textarea></label>
     </div>
@@ -99,7 +103,7 @@
       <p class="hint">Unit: UN/ECE Rec 20 code (C62 = piece, HUR = hour, DAY = day, KGM = kg, MTR = metre).</p>
       <table class="items">
         <thead>
-          <tr><th>Description</th><th>Qty</th><th>Unit</th><th>Unit price</th><th>VAT %</th><th></th></tr>
+          <tr><th>Description</th><th>Qty</th><th>Unit</th><th>Unit price</th><th>VAT %</th><th>Period from</th><th>Period to</th><th></th></tr>
         </thead>
         <tbody id="items"></tbody>
       </table>
@@ -179,6 +183,8 @@ function addItem(d = "", q = "", u = "C62", p = "", t = "19") {
     `<td><input class="u" value="${esc(u)}"></td>` +
     `<td><input class="p" type="number" step="any" value="${p}"></td>` +
     `<td><input class="t" type="number" step="any" value="${t}"></td>` +
+    `<td><input class="ps" type="date"></td>` +
+    `<td><input class="pe" type="date"></td>` +
     `<td><button type="button" class="sm del">✕</button></td>`;
   tr.querySelector(".del").onclick = () => { tr.remove(); recalc(); };
   itemsBody.appendChild(tr);
@@ -209,10 +215,15 @@ function collect() {
     unit: tr.querySelector(".u").value,
     unitPrice: num(tr.querySelector(".p").value),
     taxRate: num(tr.querySelector(".t").value),
+    periodStart: tr.querySelector(".ps").value,
+    periodEnd: tr.querySelector(".pe").value,
   }));
   return {
     invoiceNumber: g("invoiceNumber"), issueDate: g("issueDate"), dueDate: g("dueDate"),
-    currency: g("currency"), buyerReference: g("buyerReference"), note: g("note"),
+    currency: g("currency"), buyerReference: g("buyerReference"),
+    orderReference: g("orderReference"), contractReference: g("contractReference"),
+    billingPeriodStart: g("billingPeriodStart"), billingPeriodEnd: g("billingPeriodEnd"),
+    note: g("note"),
     seller: party("seller"), buyer: party("buyer"), items,
   };
 }

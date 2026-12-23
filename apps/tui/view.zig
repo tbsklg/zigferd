@@ -101,7 +101,7 @@ fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]con
     const dim: vaxis.Style = .{ .fg = color.hint };
     var header: std.ArrayList(vxfw.FlexItem) = .empty;
     try header.append(a, .init(try sized(a, try label(a, "   #", dim), number_col), 0));
-    for (Editor.item_fields, item_widths, 0..) |f, w, c| {
+    for (Editor.item_fields[0..Editor.table_cols], item_widths, 0..) |f, w, c| {
         const name = try label(a, catalog.fieldInfo(f).label.in(lang), dim);
         if (c == 0) {
             try header.append(a, .init(name, 1));
@@ -116,6 +116,7 @@ fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]con
     try out.append(a, try flexRow(a, header.items));
 
     var tmp: [32]u8 = undefined;
+    const form = try e.form(a);
     for (e.items.items, 0..) |r, i| {
         const row = Editor.items_row + i;
         var cells: std.ArrayList(vxfw.FlexItem) = .empty;
@@ -137,9 +138,25 @@ fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]con
         const net: []const u8 = if (chk.nets[i]) |n| try a.dupe(u8, e.formatAmount(&tmp, n, 2)) else "";
         try cells.append(a, .init(try sized(a, try aligned(a, net, .{}, .right), net_width), 0));
         try out.append(a, try flexRow(a, cells.items));
+        if (form.showsPeriodRow(e.focus, row)) try out.append(a, try periodRow(e, a, row, chk));
     }
     if (e.items.items.len == 0) try out.append(a, try label(a, text.no_items.in(lang), dim));
     return out.items;
+}
+
+const period_label_width = number_col + 12;
+const date_with_cursor_width = 11;
+
+fn periodRow(e: *Editor, a: Allocator, row: usize, chk: Check) Allocator.Error!vxfw.Widget {
+    const dim: vaxis.Style = .{ .fg = color.hint };
+    const start: Pos = .{ .row = row, .col = @backingInt(Editor.I.period_start) };
+    const end: Pos = .{ .row = row, .col = @backingInt(Editor.I.period_end) };
+    return flexRow(a, &.{
+        .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "       {s}", .{text.period.in(e.lang)}), dim), period_label_width), 0),
+        .init(try sized(a, try cell(e, a, start, chk, true), date_with_cursor_width), 0),
+        .init(try label(a, "– ", dim), 0),
+        .init(try sized(a, try cell(e, a, end, chk, true), date_with_cursor_width), 0),
+    });
 }
 
 /// The field's `TextField` while it is focused or filled, else its hint.
@@ -477,4 +494,28 @@ test "the help screen lists the keys" {
     e.help_open = true;
     const rows = try render(e, a, 80, 24);
     try std.testing.expect(screenHas(rows, "Ctrl-Space"));
+}
+
+test "an item's period row appears under it in 80 columns" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const e = try Editor.create(std.testing.allocator);
+    defer e.destroy();
+    e.lang = .de;
+    var draft = try zigferd.decodeJson(a, zigferd.example_json);
+    const items = try a.dupe(zigferd.DraftItem, draft.items);
+    items[1].periodStart = "01.01.2026";
+    items[1].periodEnd = "31.03.2026";
+    draft.items = items;
+    try e.load(draft, "example");
+
+    const rows = try render(e, a, 80, 60);
+    errdefer for (rows) |r| std.debug.print("|{s}|\n", .{r});
+    try std.testing.expect(screenHas(rows, "Zeitraum  01.01.2026 – 31.03.2026"));
+    var lizenz_row: ?usize = null;
+    for (rows, 0..) |r, i| if (std.mem.indexOf(u8, r, "Lizenz") != null) {
+        lizenz_row = i;
+    };
+    try std.testing.expect(std.mem.indexOf(u8, rows[lizenz_row.? + 1], "Zeitraum") != null);
 }

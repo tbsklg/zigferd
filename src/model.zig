@@ -145,6 +145,28 @@ pub const Party = struct {
     email: ?[]const u8,
 };
 
+pub const Period = union(enum) {
+    from: Date,
+    until: Date,
+    between: struct { start: Date, end: Date },
+
+    pub fn start(p: Period) ?Date {
+        return switch (p) {
+            .from => |d| d,
+            .until => null,
+            .between => |b| b.start,
+        };
+    }
+
+    pub fn end(p: Period) ?Date {
+        return switch (p) {
+            .from => null,
+            .until => |d| d,
+            .between => |b| b.end,
+        };
+    }
+};
+
 pub const Line = struct {
     description: []const u8,
     quantity: Hundredths,
@@ -152,6 +174,7 @@ pub const Line = struct {
     unit_price: Cents,
     rate: BasisPoints,
     net: Cents,
+    period: ?Period,
 };
 
 pub const TaxGroup = struct {
@@ -173,6 +196,9 @@ pub const Invoice = struct {
     due_date: ?Date,
     currency: CurrencyCode,
     buyer_reference: ?[]const u8,
+    order_reference: ?[]const u8,
+    contract_reference: ?[]const u8,
+    period: ?Period,
     note: ?[]const u8,
     seller: Party,
     buyer: Party,
@@ -192,6 +218,10 @@ pub const Draft = struct {
     dueDate: []const u8 = "",
     currency: []const u8 = "",
     buyerReference: []const u8 = "",
+    orderReference: []const u8 = "",
+    contractReference: []const u8 = "",
+    billingPeriodStart: []const u8 = "",
+    billingPeriodEnd: []const u8 = "",
     note: []const u8 = "",
     seller: DraftParty = .{},
     buyer: DraftParty = .{},
@@ -214,6 +244,8 @@ pub const DraftItem = struct {
     unit: []const u8 = "",
     unitPrice: ?f64 = null,
     taxRate: ?f64 = null,
+    periodStart: []const u8 = "",
+    periodEnd: []const u8 = "",
 };
 
 /// Where a `ParseError` came from, for errors that do not say it themselves.
@@ -252,6 +284,12 @@ pub const ParseError = error{
     InvalidTaxRate,
     AmountTooLarge,
     InvalidZiggy,
+    InvalidPeriodStart,
+    InvalidPeriodEnd,
+    PeriodEndBeforeStart,
+    InvalidItemPeriodStart,
+    InvalidItemPeriodEnd,
+    ItemPeriodEndBeforeStart,
 } || Allocator.Error;
 
 const default_currency = "EUR";
@@ -337,6 +375,7 @@ fn parseWith(a: Allocator, raw: Draft, c: *Collector) ParseError!?Invoice {
     const issue_date = try c.take(Date, parseIssueDate(raw.issueDate));
     const due_date = try c.take(?Date, parseDueDate(raw.dueDate, issue_date));
     const currency = try c.take([]const u8, parseCurrency(a, raw.currency));
+    const period = try parsePeriod(c, raw.billingPeriodStart, raw.billingPeriodEnd, invoice_period_errors);
     const seller = try parseParty(c, raw.seller, error.MissingSellerName, error.InvalidSellerCountry);
     const buyer = try parseParty(c, raw.buyer, error.MissingBuyerName, error.InvalidBuyerCountry);
 
@@ -355,6 +394,9 @@ fn parseWith(a: Allocator, raw: Draft, c: *Collector) ParseError!?Invoice {
         .due_date = due_date.?,
         .currency = .{ .text = currency.? },
         .buyer_reference = optionalText(raw.buyerReference),
+        .order_reference = optionalText(raw.orderReference),
+        .contract_reference = optionalText(raw.contractReference),
+        .period = period.?,
         .note = optionalText(raw.note),
         .seller = seller.?,
         .buyer = buyer.?,
@@ -423,6 +465,42 @@ fn parseCurrency(a: Allocator, s: []const u8) ParseError![]const u8 {
     return (try parseCode(a, optionalText(s) orelse default_currency, 3, 3, false)) orelse error.InvalidCurrency;
 }
 
+const PeriodErrors = struct {
+    invalid_start: ParseError,
+    invalid_end: ParseError,
+    end_before_start: ParseError,
+};
+
+const invoice_period_errors: PeriodErrors = .{
+    .invalid_start = error.InvalidPeriodStart,
+    .invalid_end = error.InvalidPeriodEnd,
+    .end_before_start = error.PeriodEndBeforeStart,
+};
+
+const item_period_errors: PeriodErrors = .{
+    .invalid_start = error.InvalidItemPeriodStart,
+    .invalid_end = error.InvalidItemPeriodEnd,
+    .end_before_start = error.ItemPeriodEndBeforeStart,
+};
+
+fn parsePeriod(c: *Collector, start_text: []const u8, end_text: []const u8, errs: PeriodErrors) ParseError!??Period {
+    const start = try c.take(?Date, optionalDate(start_text, errs.invalid_start));
+    const end = try c.take(?Date, optionalDate(end_text, errs.invalid_end));
+    return try c.take(?Period, periodOf(start orelse return null, end orelse return null, errs.end_before_start));
+}
+
+fn optionalDate(s: []const u8, invalid: ParseError) ParseError!?Date {
+    const t = optionalText(s) orelse return null;
+    return Date.parseInput(t) orelse invalid;
+}
+
+fn periodOf(start: ?Date, end: ?Date, end_before_start: ParseError) ParseError!?Period {
+    const s = start orelse return if (end) |e| .{ .until = e } else null;
+    const e = end orelse return .{ .from = s };
+    if (e.toEpochDays() < s.toEpochDays()) return end_before_start;
+    return .{ .between = .{ .start = s, .end = e } };
+}
+
 /// A sentence for the user; prefix it with the item number from `Diagnostic`.
 pub fn message(e: ParseError) [:0]const u8 {
     return switch (e) {
@@ -449,6 +527,12 @@ pub fn message(e: ParseError) [:0]const u8 {
         error.InvalidTaxRate => "VAT rate must be between 0 and 100.",
         error.AmountTooLarge => "Line amount is too large.",
         error.InvalidZiggy => "The input is not a valid ziggy document.",
+        error.InvalidPeriodStart => "Billing period start must be an existing date, e.g. 01.03.2026 or 2026-03-01.",
+        error.InvalidPeriodEnd => "Billing period end must be an existing date, e.g. 31.03.2026 or 2026-03-31.",
+        error.PeriodEndBeforeStart => "Billing period must not end before it starts.",
+        error.InvalidItemPeriodStart => "Period start must be an existing date, e.g. 01.03.2026 or 2026-03-01.",
+        error.InvalidItemPeriodEnd => "Period end must be an existing date, e.g. 31.03.2026 or 2026-03-31.",
+        error.ItemPeriodEndBeforeStart => "Period must not end before it starts.",
     };
 }
 
@@ -477,6 +561,7 @@ fn parseLine(c: *Collector, raw: DraftItem) ParseError!?Line {
     const quantity = try c.take(Hundredths, parseQuantity(raw.quantity));
     const unit_price = try c.take(Cents, parseUnitPrice(raw.unitPrice));
     const rate = try c.take(BasisPoints, parseTaxRate(raw.taxRate));
+    const period = try parsePeriod(c, raw.periodStart, raw.periodEnd, item_period_errors);
     const net = try c.take(Cents, lineNet(quantity orelse return null, unit_price orelse return null));
     return .{
         .description = description orelse return null,
@@ -484,6 +569,7 @@ fn parseLine(c: *Collector, raw: DraftItem) ParseError!?Line {
         .unit = .{ .text = unit orelse return null },
         .unit_price = unit_price.?,
         .rate = rate orelse return null,
+        .period = period orelse return null,
         .net = net orelse return null,
     };
 }
@@ -906,4 +992,87 @@ test "due date relative to the issue date" {
     // An invalid issue date is reported once, not again for the due date.
     const problems = try check(arena.allocator(), .{ .invoiceNumber = "1", .issueDate = "x", .dueDate = "+14", .seller = .{ .name = "S" }, .buyer = .{ .name = "B" }, .items = &.{.{ .description = "x", .quantity = 1, .unitPrice = 1, .taxRate = 0 }} });
     try std.testing.expectEqualSlices(Problem, &.{.{ .err = error.InvalidIssueDate }}, problems);
+}
+
+test "billing period, order and contract reference" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const inv = try parseJson(arena.allocator(),
+        \\{ "invoiceNumber": "1", "issueDate": "2026-04-01", "orderReference": " PO-4711 ", "contractReference": "V-2025-12",
+        \\  "billingPeriodStart": "1.3.2026", "billingPeriodEnd": "2026-03-31", "seller": {"name":"S"}, "buyer": {"name":"B"},
+        \\  "items": [
+        \\    {"description":"Hosting","quantity":3,"unitPrice":50,"taxRate":19,"periodStart":"01.01.2026","periodEnd":"31.03.2026"},
+        \\    {"description":"Setup","quantity":1,"unitPrice":100,"taxRate":19,"periodStart":"15.01.2026"},
+        \\    {"description":"Support","quantity":1,"unitPrice":10,"taxRate":19,"periodEnd":"31.01.2026"},
+        \\    {"description":"Domain","quantity":1,"unitPrice":5,"taxRate":19,"periodStart":"1.2.2026","periodEnd":"1.2.2026"}
+        \\  ] }
+    , null);
+    try std.testing.expectEqualStrings("PO-4711", inv.order_reference.?);
+    try std.testing.expectEqualStrings("V-2025-12", inv.contract_reference.?);
+    const march: Period = .{ .between = .{ .start = .{ .year = 2026, .month = 3, .day = 1 }, .end = .{ .year = 2026, .month = 3, .day = 31 } } };
+    try std.testing.expectEqual(march, inv.period.?);
+    try std.testing.expectEqual(Date{ .year = 2026, .month = 1, .day = 1 }, inv.lines[0].period.?.start().?);
+    try std.testing.expectEqual(Period{ .from = .{ .year = 2026, .month = 1, .day = 15 } }, inv.lines[1].period.?);
+    try std.testing.expectEqual(Period{ .until = .{ .year = 2026, .month = 1, .day = 31 } }, inv.lines[2].period.?);
+    try std.testing.expect(inv.lines[2].period.?.start() == null);
+    const single_day = inv.lines[3].period.?;
+    try std.testing.expectEqual(single_day.start(), single_day.end());
+
+    const plain = try parseJson(arena.allocator(), example_json, null);
+    try std.testing.expect(plain.period == null and plain.order_reference == null and plain.contract_reference == null);
+    try std.testing.expect(plain.lines[0].period == null);
+}
+
+test "billing period problems" {
+    try expectParseError(error.InvalidPeriodStart,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "billingPeriodStart": "31.2.2024", "seller": {"name":"S"}, "buyer": {"name":"B"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+    try expectParseError(error.PeriodEndBeforeStart,
+        \\{ "invoiceNumber": "1", "issueDate": "2024-01-01", "billingPeriodStart": "2024-02-01", "billingPeriodEnd": "2024-01-31", "seller": {"name":"S"}, "buyer": {"name":"B"}, "items": [{"description":"x","quantity":1,"unitPrice":1,"taxRate":0}] }
+    );
+
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var diag: Diagnostic = .{};
+    try std.testing.expectError(error.ItemPeriodEndBeforeStart, parseJson(a, withItem(
+        \\{"description":"ok","quantity":1,"unitPrice":1,"taxRate":0},
+        \\{"description":"x","quantity":1,"unitPrice":1,"taxRate":0,"periodStart":"2024-02-01","periodEnd":"2024-01-01"}
+    ), &diag));
+    try std.testing.expectEqual(@as(?usize, 1), diag.item);
+}
+
+test "check reports both invalid period ends, and the order only of valid ones" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const problems = try check(arena.allocator(), .{
+        .invoiceNumber = "1",
+        .issueDate = "2024-01-01",
+        .billingPeriodStart = "soon",
+        .billingPeriodEnd = "later",
+        .seller = .{ .name = "S" },
+        .buyer = .{ .name = "B" },
+        .items = &.{
+            .{ .description = "x", .quantity = 1, .unitPrice = 1, .taxRate = 0, .periodStart = "1.13.2024" },
+            .{ .description = "y", .quantity = 1, .unitPrice = 1, .taxRate = 0, .periodStart = "2.1.2024", .periodEnd = "1.1.2024" },
+        },
+    });
+    const expected = [_]Problem{
+        .{ .err = error.InvalidPeriodStart },
+        .{ .err = error.InvalidPeriodEnd },
+        .{ .err = error.InvalidItemPeriodStart, .item = 0 },
+        .{ .err = error.ItemPeriodEndBeforeStart, .item = 1 },
+    };
+    try std.testing.expectEqualSlices(Problem, &expected, problems);
+}
+
+test "periodOf" {
+    const jan1: Date = .{ .year = 2024, .month = 1, .day = 1 };
+    const jan2: Date = .{ .year = 2024, .month = 1, .day = 2 };
+    const err = error.PeriodEndBeforeStart;
+    try std.testing.expectEqual(@as(?Period, null), try periodOf(null, null, err));
+    try std.testing.expectEqual(@as(?Period, .{ .from = jan1 }), try periodOf(jan1, null, err));
+    try std.testing.expectEqual(@as(?Period, .{ .until = jan2 }), try periodOf(null, jan2, err));
+    try std.testing.expectEqual(@as(?Period, .{ .between = .{ .start = jan1, .end = jan2 } }), try periodOf(jan1, jan2, err));
+    try std.testing.expectError(err, periodOf(jan2, jan1, err));
 }

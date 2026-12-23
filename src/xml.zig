@@ -111,6 +111,7 @@ fn buildInner(a: Allocator, w: *W, inv: model.Invoice) !void {
         try leaf(w, "ram:CategoryCode", model.vatCategory(ln.rate));
         try leaf(w, "ram:RateApplicablePercent", try model.fixed2(a, ln.rate));
         try w.elementEnd();
+        if (ln.period) |p| try writePeriod(w, p);
         try w.elementStart("ram:SpecifiedTradeSettlementLineMonetarySummation");
         try leaf(w, "ram:LineTotalAmount", try model.fixed2(a, ln.net));
         try w.elementEnd();
@@ -124,6 +125,8 @@ fn buildInner(a: Allocator, w: *W, inv: model.Invoice) !void {
     if (inv.buyer_reference) |ref| try leaf(w, "ram:BuyerReference", ref);
     try writeParty(w, "ram:SellerTradeParty", inv.seller);
     try writeParty(w, "ram:BuyerTradeParty", inv.buyer);
+    if (inv.order_reference) |ref| try writeReferencedDocument(w, "ram:BuyerOrderReferencedDocument", ref);
+    if (inv.contract_reference) |ref| try writeReferencedDocument(w, "ram:ContractReferencedDocument", ref);
     try w.elementEnd();
 
     // --- Delivery (empty in BASIC when no explicit delivery date) ---
@@ -144,6 +147,8 @@ fn buildInner(a: Allocator, w: *W, inv: model.Invoice) !void {
         try leaf(w, "ram:RateApplicablePercent", try model.fixed2(a, g.rate));
         try w.elementEnd();
     }
+
+    if (inv.period) |p| try writePeriod(w, p);
 
     if (inv.due_date) |due_date| {
         try w.elementStart("ram:SpecifiedTradePaymentTerms");
@@ -170,6 +175,25 @@ fn buildInner(a: Allocator, w: *W, inv: model.Invoice) !void {
     try w.elementEnd(); // SupplyChainTradeTransaction
     try w.elementEnd(); // CrossIndustryInvoice
     try w.eof();
+}
+
+fn writePeriod(w: *W, p: model.Period) !void {
+    try w.elementStart("ram:BillingSpecifiedPeriod");
+    if (p.start()) |d| try dateElement(w, "ram:StartDateTime", d);
+    if (p.end()) |d| try dateElement(w, "ram:EndDateTime", d);
+    try w.elementEnd();
+}
+
+fn dateElement(w: *W, tag: []const u8, date: model.Date) !void {
+    try w.elementStart(tag);
+    try dateString(w, date);
+    try w.elementEnd();
+}
+
+fn writeReferencedDocument(w: *W, tag: []const u8, id: []const u8) !void {
+    try w.elementStart(tag);
+    try leaf(w, "ram:IssuerAssignedID", id);
+    try w.elementEnd();
 }
 
 fn writeParty(w: *W, tag: []const u8, p: model.Party) !void {
@@ -228,4 +252,64 @@ test "xml escapes special characters in text" {
     , null);
     const out = try build(a, inv);
     try std.testing.expect(std.mem.indexOf(u8, out, "A&amp;B&lt;1>") != null);
+}
+
+fn expectInOrder(haystack: []const u8, needles: []const []const u8) !void {
+    var from: usize = 0;
+    for (needles) |needle| {
+        const at = std.mem.indexOfPos(u8, haystack, from, needle) orelse {
+            std.debug.print("missing after offset {d}: {s}\n", .{ from, needle });
+            return error.TestExpectedInOrder;
+        };
+        from = at + needle.len;
+    }
+}
+
+test "xml has billing periods and references in schema order" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inv = try model.parseJson(a,
+        \\{ "invoiceNumber": "1", "issueDate": "2026-04-01", "dueDate": "2026-04-30",
+        \\  "orderReference": "PO-4711", "contractReference": "V-2025-12",
+        \\  "billingPeriodStart": "2026-03-01", "billingPeriodEnd": "2026-03-31",
+        \\  "seller": {"name":"S"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"Hosting","quantity":1,"unitPrice":1,"taxRate":19,"periodStart":"2026-01-01"}] }
+    , null);
+    const out = try build(a, inv);
+    try expectInOrder(out, &.{
+        "<ram:ApplicableTradeTax>",
+        "<ram:BillingSpecifiedPeriod>",
+        "<ram:StartDateTime>",
+        "format=\"102\">20260101<",
+        "</ram:StartDateTime>",
+        "</ram:BillingSpecifiedPeriod>",
+        "<ram:SpecifiedTradeSettlementLineMonetarySummation>",
+        "<ram:BuyerTradeParty>",
+        "<ram:BuyerOrderReferencedDocument>",
+        "<ram:IssuerAssignedID>PO-4711</ram:IssuerAssignedID>",
+        "<ram:ContractReferencedDocument>",
+        "<ram:IssuerAssignedID>V-2025-12</ram:IssuerAssignedID>",
+        "</ram:ApplicableHeaderTradeAgreement>",
+        "<ram:ApplicableTradeTax>",
+        "<ram:BillingSpecifiedPeriod>",
+        "format=\"102\">20260301<",
+        "<ram:EndDateTime>",
+        "format=\"102\">20260331<",
+        "</ram:BillingSpecifiedPeriod>",
+        "<ram:SpecifiedTradePaymentTerms>",
+    });
+    const line_period_start = std.mem.indexOf(u8, out, "<ram:BillingSpecifiedPeriod>").?;
+    const line_period = out[line_period_start..std.mem.indexOfPos(u8, out, line_period_start, "</ram:BillingSpecifiedPeriod>").?];
+    try std.testing.expect(std.mem.indexOf(u8, line_period, "EndDateTime") == null);
+}
+
+test "xml without the optional periods and references has none of their elements" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const out = try build(a, try model.parseJson(a, model.example_json, null));
+    for ([_][]const u8{ "BillingSpecifiedPeriod", "BuyerOrderReferencedDocument", "ContractReferencedDocument" }) |tag| {
+        try std.testing.expect(std.mem.indexOf(u8, out, tag) == null);
+    }
 }

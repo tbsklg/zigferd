@@ -37,9 +37,16 @@ const codes = [_]zigferd.ParseError{
     error.MissingUnitPrice,
     error.MissingTaxRate,
     error.InvalidZiggy,
+    error.InvalidPeriodStart,
+    error.InvalidPeriodEnd,
+    error.PeriodEndBeforeStart,
+    error.InvalidItemPeriodStart,
+    error.InvalidItemPeriodEnd,
+    error.ItemPeriodEndBeforeStart,
 };
 
 comptime {
+    @setEvalBranchQuota(100_000);
     for (@typeInfo(zigferd.ParseError).error_set.error_names.?) |name| {
         for (codes) |c| {
             if (std.mem.eql(u8, @errorName(c), name)) break;

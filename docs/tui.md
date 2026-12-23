@@ -13,6 +13,9 @@ F1 shows all keys. The essentials:
 
 - **Moving:** Tab / Enter / ↑ ↓ move between fields, Alt-1 … Alt-4 jump to
   the sections, a mouse click edits a field.
+- **Item period:** the row under an item holds its service period. It shows
+  while the item is focused or has a period; Tab after the VAT rate leads
+  into it.
 - **Suggestions:** Ctrl-Space suggests a value for the focused field: today's
   date, `+14` days, the next invoice number, a unit or VAT rate, a saved
   customer, payment terms for the note.

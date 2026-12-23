@@ -2,6 +2,7 @@ name: test
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -16,5 +17,5 @@ jobs:
       - uses: mlugg/setup-zig@v2.2.1
         with:
           version: 0.17.1
-      - run: zig fmt --check .
+      - run: zig fmt --check src apps build.zig build.zig.zon
       - run: zig build test --summary all

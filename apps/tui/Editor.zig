@@ -12,6 +12,7 @@ const catalog = zigferd.catalog;
 const text = @import("text.zig");
 const view = @import("view.zig");
 const files = @import("files.zig");
+const layout = @import("layout.zig");
 const Allocator = std.mem.Allocator;
 const Key = vaxis.Key;
 const TextField = vxfw.TextField;
@@ -88,7 +89,7 @@ pub const ItemRow = struct {
     visited: [item_fields.len]bool = @splat(false),
 };
 
-pub const Pos = struct { row: usize, col: usize = 0 };
+pub const Pos = layout.Pos;
 
 pub const PromptKind = enum { save_pdf, save_json, open, quit, overwrite, restore, discard };
 pub const SaveKind = enum { pdf, json };
@@ -120,14 +121,15 @@ const EscTimer = struct {
     }
 };
 
-pub const header_fields = [_]catalog.Field{ .invoice_number, .issue_date, .due_date, .currency, .buyer_reference, .note };
-pub const H = enum { number, issue_date, due_date, currency, buyer_reference, note };
+pub const header_fields = [_]catalog.Field{ .invoice_number, .issue_date, .due_date, .currency, .buyer_reference, .order_reference, .contract_reference, .period_start, .period_end, .note };
+pub const H = enum { number, issue_date, due_date, currency, buyer_reference, order_reference, contract_reference, period_start, period_end, note };
 pub const party_len = 7;
 pub const seller_fields = [party_len]catalog.Field{ .seller_name, .seller_street, .seller_zip, .seller_city, .seller_country, .seller_vat_id, .seller_email };
 pub const buyer_fields = [party_len]catalog.Field{ .buyer_name, .buyer_street, .buyer_zip, .buyer_city, .buyer_country, .buyer_vat_id, .buyer_email };
 pub const P = enum { name, street, zip, city, country, vat_id, email };
-pub const item_fields = [_]catalog.Field{ .item_description, .item_quantity, .item_unit, .item_unit_price, .item_tax_rate };
-pub const I = enum { description, quantity, unit, unit_price, tax_rate };
+pub const item_fields = [_]catalog.Field{ .item_description, .item_quantity, .item_unit, .item_unit_price, .item_tax_rate, .item_period_start, .item_period_end };
+pub const I = enum { description, quantity, unit, unit_price, tax_rate, period_start, period_end };
+pub const table_cols = @backingInt(I.period_start);
 
 pub const seller_row = header_fields.len;
 pub const buyer_row = seller_row + party_len;
@@ -210,8 +212,28 @@ pub fn rowCount(self: *const Editor) usize {
     return items_row + self.items.items.len;
 }
 
-fn colCount(row: usize) usize {
-    return if (row >= items_row) item_fields.len else 1;
+pub fn form(self: *const Editor, a: Allocator) Allocator.Error!layout.Form {
+    const items = try a.alloc(layout.Item, self.items.items.len);
+    for (self.items.items, items) |r, *out| {
+        const start = &r.fields[@backingInt(I.period_start)];
+        const end = &r.fields[@backingInt(I.period_end)];
+        out.* = .{ .has_period = start.buf.realLength() > 0 or end.buf.realLength() > 0 };
+    }
+    return .{
+        .seller_row = seller_row,
+        .buyer_row = buyer_row,
+        .items_row = items_row,
+        .table_cols = table_cols,
+        .item_cols = item_fields.len,
+        .items = items,
+    };
+}
+
+fn isDateField(f: catalog.Field) bool {
+    return switch (f) {
+        .issue_date, .due_date, .period_start, .period_end, .item_period_start, .item_period_end => true,
+        else => false,
+    };
 }
 
 /// How a number field is shown once the user leaves it.
@@ -252,7 +274,7 @@ fn trim(s: []const u8) []const u8 {
 pub fn load(self: *Editor, d: zigferd.Draft, stem: []const u8) Allocator.Error!void {
     self.stem.clearRetainingCapacity();
     try self.stem.appendSlice(self.gpa, stem);
-    const header_values = [_][]const u8{ d.invoiceNumber, d.issueDate, d.dueDate, d.currency, d.buyerReference, d.note };
+    const header_values = [_][]const u8{ d.invoiceNumber, d.issueDate, d.dueDate, d.currency, d.buyerReference, d.orderReference, d.contractReference, d.billingPeriodStart, d.billingPeriodEnd, d.note };
     for (&self.header, header_values) |*f, v| try setText(f, v);
     try loadParty(&self.seller, d.seller);
     try loadParty(&self.buyer, d.buyer);
@@ -263,6 +285,8 @@ pub fn load(self: *Editor, d: zigferd.Draft, stem: []const u8) Allocator.Error!v
         var buf: [32]u8 = undefined;
         try setText(&r.fields[@backingInt(I.description)], item.description);
         try setText(&r.fields[@backingInt(I.unit)], item.unit);
+        try setText(&r.fields[@backingInt(I.period_start)], item.periodStart);
+        try setText(&r.fields[@backingInt(I.period_end)], item.periodEnd);
         const numbers = [_]struct { I, ?f64 }{ .{ .quantity, item.quantity }, .{ .unit_price, item.unitPrice }, .{ .tax_rate, item.taxRate } };
         for (numbers) |n| {
             const v = n[1] orelse continue;
@@ -347,6 +371,8 @@ pub fn draftWith(self: *const Editor, a: Allocator, bad: ?*std.ArrayList(Pos)) e
             .quantity = nums[0],
             .unitPrice = nums[1],
             .taxRate = nums[2],
+            .periodStart = try value(a, &f[@backingInt(I.period_start)]),
+            .periodEnd = try value(a, &f[@backingInt(I.period_end)]),
         };
     }
     const h = &self.header;
@@ -356,6 +382,10 @@ pub fn draftWith(self: *const Editor, a: Allocator, bad: ?*std.ArrayList(Pos)) e
         .dueDate = try value(a, &h[@backingInt(H.due_date)]),
         .currency = try value(a, &h[@backingInt(H.currency)]),
         .buyerReference = try value(a, &h[@backingInt(H.buyer_reference)]),
+        .orderReference = try value(a, &h[@backingInt(H.order_reference)]),
+        .contractReference = try value(a, &h[@backingInt(H.contract_reference)]),
+        .billingPeriodStart = try value(a, &h[@backingInt(H.period_start)]),
+        .billingPeriodEnd = try value(a, &h[@backingInt(H.period_end)]),
         .note = try value(a, &h[@backingInt(H.note)]),
         .seller = try party(a, &self.seller),
         .buyer = try party(a, &self.buyer),
@@ -606,21 +636,21 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!voi
     if (key.matches(Key.f1, .{})) {
         self.help_open = true;
     } else if (key.matches(Key.tab, .{}) or key.matches(Key.enter, .{})) {
-        try self.step(ctx, true);
+        try self.move(ctx, .next);
     } else if (key.matches(Key.tab, .{ .shift = true })) {
-        try self.step(ctx, false);
+        try self.move(ctx, .prev);
     } else if (key.matches(Key.up, .{ .alt = true })) {
         try self.moveItem(ctx, -1);
     } else if (key.matches(Key.down, .{ .alt = true })) {
         try self.moveItem(ctx, 1);
     } else if (key.matches(Key.up, .{})) {
-        try self.moveRow(ctx, -1);
+        try self.move(ctx, .up);
     } else if (key.matches(Key.down, .{})) {
-        try self.moveRow(ctx, 1);
+        try self.move(ctx, .down);
     } else if (key.matches(Key.page_up, .{})) {
-        try self.moveRow(ctx, -10);
+        try self.move(ctx, .page_up);
     } else if (key.matches(Key.page_down, .{})) {
-        try self.moveRow(ctx, 10);
+        try self.move(ctx, .page_down);
     } else if (sectionKey(key)) |s| {
         try self.setFocus(ctx, .{ .row = @min(section_rows[s], self.rowCount() - 1) });
     } else if (key.matches(Key.f8, .{})) {
@@ -919,21 +949,15 @@ pub fn setFocus(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Erro
     if (!std.meta.eql(pos, self.focus) and self.focus.row < self.rowCount()) try self.leave(self.focus);
     self.focus = pos;
     try ctx.requestFocus(self.field(pos).widget());
-    // Keep the line above (often the section heading) in view too.
-    const line = lineOf(pos.row);
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const line = (try self.form(arena.allocator())).lineOf(pos, pos);
     self.list.cursor = line;
-    if (line -| 1 < self.list.scroll.top) {
-        self.list.scroll.top = line -| 1;
+    const line_above = line -| 1;
+    if (line_above < self.list.scroll.top) {
+        self.list.scroll.top = line_above;
         self.list.scroll.offset = 0;
     } else self.list.ensureScroll();
-}
-
-/// Index into the `ListView` lines built by `view.lines`.
-pub fn lineOf(row: usize) u32 {
-    // Each section before `row` adds a heading and a blank line; items add a column header.
-    const sections: usize = if (row < seller_row) 0 else if (row < buyer_row) 1 else if (row < items_row) 2 else 3;
-    const column_header: usize = if (row >= items_row) 1 else 0;
-    return @intCast(row + 1 + 2 * sections + column_header);
 }
 
 fn leave(self: *Editor, pos: Pos) Allocator.Error!void {
@@ -946,7 +970,7 @@ fn leave(self: *Editor, pos: Pos) Allocator.Error!void {
     var buf: [32]u8 = undefined;
     const kind = fieldAt(pos);
     const tidy: ?[]const u8 = switch (kind) {
-        .issue_date, .due_date => if (Date.parseInput(t)) |d| self.formatDate(buf[0..10], d) else null,
+        .issue_date, .due_date, .period_start, .period_end, .item_period_start, .item_period_end => if (Date.parseInput(t)) |d| self.formatDate(buf[0..10], d) else null,
         .currency, .seller_country, .buyer_country, .item_unit => if (t.len <= buf.len) std.ascii.upperString(&buf, t) else null,
         .item_quantity, .item_unit_price, .item_tax_rate => blk: {
             const v = (number(t) catch null) orelse break :blk null;
@@ -958,30 +982,11 @@ fn leave(self: *Editor, pos: Pos) Allocator.Error!void {
     if (tidy) |s| if (!std.mem.eql(u8, s, t)) try setText(f, s);
 }
 
-fn step(self: *Editor, ctx: *vxfw.EventContext, forward: bool) Allocator.Error!void {
-    var p = self.focus;
-    if (forward) {
-        if (p.col + 1 < colCount(p.row)) {
-            p.col += 1;
-        } else if (p.row + 1 < self.rowCount()) {
-            p = .{ .row = p.row + 1 };
-        } else return;
-    } else {
-        if (p.col > 0) {
-            p.col -= 1;
-        } else if (p.row > 0) {
-            p.row -= 1;
-            p.col = colCount(p.row) - 1;
-        } else return;
-    }
-    try self.setFocus(ctx, p);
-}
-
-fn moveRow(self: *Editor, ctx: *vxfw.EventContext, delta: isize) Allocator.Error!void {
-    const last: isize = @intCast(self.rowCount() - 1);
-    const row: usize = @intCast(std.math.clamp(@as(isize, @intCast(self.focus.row)) + delta, 0, last));
-    const col = if (row >= items_row and self.focus.row >= items_row) self.focus.col else 0;
-    try self.setFocus(ctx, .{ .row = row, .col = col });
+fn move(self: *Editor, ctx: *vxfw.EventContext, m: layout.Move) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    const next = (try self.form(arena.allocator())).transition(self.focus, m);
+    if (!std.meta.eql(next, self.focus)) try self.setFocus(ctx, next);
 }
 
 /// Shows all problems and focuses the next one after the focused field.
@@ -1083,7 +1088,7 @@ fn chooseCustomer(self: *Editor, ctx: *vxfw.EventContext, current: []const u8) A
 /// holds no date, so the key is typed instead.
 fn stepDate(self: *Editor, delta: i32) Allocator.Error!bool {
     const kind = fieldAt(self.focus);
-    if (kind != .issue_date and kind != .due_date) return false;
+    if (!isDateField(kind)) return false;
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const f = self.field(self.focus);
@@ -1585,4 +1590,27 @@ test "a new invoice asks before discarding changes" {
 test {
     _ = files;
     _ = view;
+}
+
+test "tab from the VAT rate leads into the item's period, which reaches the draft" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var h = try Harness.init();
+    defer h.deinit();
+    try loadValid(&h, a);
+
+    try h.editor.setFocus(&h.ctx, .{ .row = items_row, .col = @backingInt(I.tax_rate) });
+    try h.press(enter);
+    try h.typeText("1.1.2024");
+    try h.press(enter);
+    try h.typeText("31.1.2024");
+    try h.press(enter);
+    try std.testing.expectEqual(Pos{ .row = items_row + 1 }, h.editor.focus);
+
+    const d = try h.editor.draft(a);
+    try std.testing.expectEqualStrings("2024-01-01", d.items[0].periodStart);
+    try std.testing.expectEqualStrings("2024-01-31", d.items[0].periodEnd);
+    const line = (try h.editor.check(a)).invoice.?.lines[0];
+    try std.testing.expectEqual(zigferd.Date{ .year = 2024, .month = 1, .day = 31 }, line.period.?.end().?);
 }
