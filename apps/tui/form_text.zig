@@ -5,6 +5,7 @@ const Draft = zigferd.Draft;
 const DraftParty = zigferd.DraftParty;
 const DraftItem = zigferd.DraftItem;
 const Lang = zigferd.Lang;
+const Allocator = std.mem.Allocator;
 
 pub const H = enum { number, issue_date, due_date, currency, buyer_reference, order_reference, contract_reference, period_start, period_end, note };
 pub const P = enum { name, street, zip, city, country, vat_id, email };
@@ -145,6 +146,71 @@ pub fn setItemText(item: *DraftItem, c: I, text: []const u8) error{NotANumber}!v
     }
 }
 
+pub const n_header = std.enums.values(H).len;
+pub const n_party = std.enums.values(P).len;
+pub const n_item = std.enums.values(I).len;
+
+pub const PartyTexts = [n_party][]const u8;
+pub const ItemTexts = [n_item][]const u8;
+
+pub const FormTexts = struct {
+    header: [n_header][]const u8,
+    seller: PartyTexts,
+    buyer: PartyTexts,
+    items: []const ItemTexts,
+};
+
+const empty_item: ItemTexts = @splat("");
+
+pub fn fromDraft(a: Allocator, d: Draft, lang: Lang) Allocator.Error!FormTexts {
+    var copy = d;
+    var header: [n_header][]const u8 = undefined;
+    for (std.enums.values(H), &header) |h, *t| t.* = headerSlot(&copy, h).*;
+    const items = try a.alloc(ItemTexts, @max(d.items.len, 1));
+    items[0] = empty_item;
+    for (d.items, items[0..d.items.len]) |item, *row| {
+        for (std.enums.values(I), row) |c, *t| {
+            var buf: [32]u8 = undefined;
+            t.* = try a.dupe(u8, itemText(&buf, item, c, lang));
+        }
+    }
+    return .{ .header = header, .seller = partyTexts(d.seller), .buyer = partyTexts(d.buyer), .items = items };
+}
+
+pub fn partyTexts(p: DraftParty) PartyTexts {
+    var copy = p;
+    var out: PartyTexts = undefined;
+    for (std.enums.values(P), &out) |f, *t| t.* = partySlot(&copy, f).*;
+    return out;
+}
+
+pub const NotANumber = struct { item: usize, column: I };
+
+pub const Parsed = struct {
+    draft: Draft,
+    not_numbers: []const NotANumber,
+};
+
+pub fn toDraft(a: Allocator, t: FormTexts) Allocator.Error!Parsed {
+    var not_numbers: std.ArrayList(NotANumber) = .empty;
+    const items = try a.alloc(DraftItem, t.items.len);
+    for (t.items, items, 0..) |row, *item, i| {
+        item.* = .{};
+        for (std.enums.values(I), row) |c, s| {
+            setItemText(item, c, s) catch try not_numbers.append(a, .{ .item = i, .column = c });
+        }
+    }
+    var d: Draft = .{ .seller = toParty(t.seller), .buyer = toParty(t.buyer), .items = items };
+    for (std.enums.values(H), t.header) |h, s| headerSlot(&d, h).* = s;
+    return .{ .draft = d, .not_numbers = not_numbers.items };
+}
+
+fn toParty(t: PartyTexts) DraftParty {
+    var p: DraftParty = .{};
+    for (std.enums.values(P), t) |f, s| partySlot(&p, f).* = s;
+    return p;
+}
+
 pub fn parseNumber(s: []const u8) error{NotANumber}!?f64 {
     const t = std.mem.trim(u8, s, " \t");
     if (t.len == 0) return null;
@@ -180,6 +246,40 @@ test "header, party and item texts round-trip through the slots" {
         }
         try std.testing.expectEqualDeep(item, back);
     }
+}
+
+test "a whole draft survives the way into the form texts and back" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const original = try zigferd.decodeJson(a, zigferd.example_json);
+    for ([_]Lang{ .de, .en }) |lang| {
+        const back = try toDraft(a, try fromDraft(a, original, lang));
+        try std.testing.expectEqual(@as(usize, 0), back.not_numbers.len);
+        try std.testing.expectEqualDeep(original.seller, back.draft.seller);
+        try std.testing.expectEqualStrings(original.buyerReference, back.draft.buyerReference);
+        try std.testing.expectEqualDeep(original.items[2], back.draft.items[2]);
+        try std.testing.expectEqual(original.items.len, back.draft.items.len);
+    }
+}
+
+test "a draft without items gets one empty row" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const t = try fromDraft(arena.allocator(), .{}, .de);
+    try std.testing.expectEqual(@as(usize, 1), t.items.len);
+    try std.testing.expectEqualStrings("", t.items[0][@backingInt(I.description)]);
+}
+
+test "text in a number field is reported with its row and column" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    var row: ItemTexts = @splat("");
+    row[@backingInt(I.quantity)] = "zehn";
+    const parsed = try toDraft(a, .{ .header = @splat(""), .seller = @splat(""), .buyer = @splat(""), .items = &.{ empty_item, row } });
+    try std.testing.expectEqualSlices(NotANumber, &.{.{ .item = 1, .column = .quantity }}, parsed.not_numbers);
+    try std.testing.expectEqual(@as(?f64, null), parsed.draft.items[1].quantity);
 }
 
 test "numbers are shown in the form's language" {

@@ -276,28 +276,43 @@ fn trim(s: []const u8) []const u8 {
 }
 
 pub fn load(self: *Editor, d: zigferd.Draft, stem: []const u8) Allocator.Error!void {
+    var arena = std.heap.ArenaAllocator.init(self.gpa);
+    defer arena.deinit();
+    try self.show(try form_text.fromDraft(arena.allocator(), d, self.lang));
     self.stem.clearRetainingCapacity();
     try self.stem.appendSlice(self.gpa, stem);
-    var draft_copy = d;
-    for (std.enums.values(H)) |h| try setText(&self.header[@backingInt(h)], form_text.headerSlot(&draft_copy, h).*);
-    try loadParty(&self.seller, d.seller);
-    try loadParty(&self.buyer, d.buyer);
-
-    while (self.items.items.len > 0) self.removeItem(self.items.items.len - 1);
-    for (d.items) |item| {
-        const r = try self.insertItem(self.items.items.len);
-        for (std.enums.values(I)) |c| {
-            var buf: [32]u8 = undefined;
-            try setText(&r.fields[@backingInt(c)], form_text.itemText(&buf, item, c, self.lang));
-        }
-    }
-    if (self.items.items.len == 0) _ = try self.insertItem(0);
     self.problem_scope = .all_fields;
 }
 
+fn show(self: *Editor, t: form_text.FormTexts) Allocator.Error!void {
+    try showAll(&self.header, &t.header);
+    try showAll(&self.seller, &t.seller);
+    try showAll(&self.buyer, &t.buyer);
+    while (self.items.items.len > t.items.len) self.removeItem(self.items.items.len - 1);
+    while (self.items.items.len < t.items.len) _ = try self.insertItem(self.items.items.len);
+    for (self.items.items, t.items) |r, *row| try showAll(&r.fields, row);
+}
+
+fn showAll(fields: []TextField, strings: []const []const u8) Allocator.Error!void {
+    for (fields, strings) |*f, s| try setText(f, s);
+}
+
 pub fn loadParty(fields: *[party_len]TextField, p: zigferd.DraftParty) Allocator.Error!void {
-    var party_copy = p;
-    for (std.enums.values(P)) |f| try setText(&fields[@backingInt(f)], form_text.partySlot(&party_copy, f).*);
+    try showAll(fields, &form_text.partyTexts(p));
+}
+
+fn texts(self: *const Editor, a: Allocator) Allocator.Error!form_text.FormTexts {
+    const rows = try a.alloc(form_text.ItemTexts, self.items.items.len);
+    for (self.items.items, rows) |r, *row| try readAll(a, row, &r.fields);
+    var t: form_text.FormTexts = .{ .header = undefined, .seller = undefined, .buyer = undefined, .items = rows };
+    try readAll(a, &t.header, &self.header);
+    try readAll(a, &t.seller, &self.seller);
+    try readAll(a, &t.buyer, &self.buyer);
+    return t;
+}
+
+fn readAll(a: Allocator, out: [][]const u8, fields: []const TextField) Allocator.Error!void {
+    for (out, fields) |*s, *f| s.* = try value(a, f);
 }
 
 /// Empties the form: one blank line item, no file.
@@ -341,46 +356,22 @@ pub fn prefill(self: *Editor) Allocator.Error!void {
 
 // ---------------------------------------------------------------- draft
 
-/// Text as typed; the strings in the result are allocated in `a`.
+pub fn parsed(self: *const Editor, a: Allocator) Allocator.Error!form_text.Parsed {
+    return form_text.toDraft(a, try self.texts(a));
+}
+
 pub fn draft(self: *const Editor, a: Allocator) error{ OutOfMemory, NotANumber }!zigferd.Draft {
-    return self.draftWith(a, null);
+    const p = try self.parsed(a);
+    if (p.not_numbers.len > 0) return error.NotANumber;
+    return p.draft;
 }
 
-/// Like `draft`, but a number field that is not a number becomes blank and
-/// its position is added to `bad`.
-pub fn draftWith(self: *const Editor, a: Allocator, bad: ?*std.ArrayList(Pos)) error{ OutOfMemory, NotANumber }!zigferd.Draft {
-    const items = try a.alloc(zigferd.DraftItem, self.items.items.len);
-    for (self.items.items, items, 0..) |r, *out, i| {
-        out.* = .{};
-        for (std.enums.values(I)) |c| {
-            form_text.setItemText(out, c, try value(a, &r.fields[@backingInt(c)])) catch {
-                const list = bad orelse return error.NotANumber;
-                try list.append(a, sections.posOf(.{ .item = .{ .index = i, .column = @backingInt(c) } }));
-            };
-        }
-    }
-    var d: zigferd.Draft = .{
-        .seller = try party(a, &self.seller),
-        .buyer = try party(a, &self.buyer),
-        .items = items,
-    };
-    for (std.enums.values(H)) |h| form_text.headerSlot(&d, h).* = try value(a, &self.header[@backingInt(h)]);
-    return d;
-}
-
-/// The draft even if number fields hold text, for the recovery file.
 pub fn draftLenient(self: *const Editor, a: Allocator) Allocator.Error!zigferd.Draft {
-    var ignored: std.ArrayList(Pos) = .empty;
-    return self.draftWith(a, &ignored) catch |e| switch (e) {
-        error.OutOfMemory => error.OutOfMemory,
-        error.NotANumber => unreachable,
-    };
+    return (try self.parsed(a)).draft;
 }
 
-pub fn party(a: Allocator, fields: *const [party_len]TextField) Allocator.Error!zigferd.DraftParty {
-    var p: zigferd.DraftParty = .{};
-    for (std.enums.values(P)) |f| form_text.partySlot(&p, f).* = try value(a, &fields[@backingInt(f)]);
-    return p;
+fn notANumberPos(n: form_text.NotANumber) Pos {
+    return sections.posOf(.{ .item = .{ .index = n.item, .column = @backingInt(n.column) } });
 }
 
 pub const Problem = struct { at: ?Pos, msg: []const u8 };
@@ -399,17 +390,16 @@ pub const Check = struct {
 };
 
 pub fn check(self: *const Editor, a: Allocator) Allocator.Error!Check {
-    var bad: std.ArrayList(Pos) = .empty;
-    const d = self.draftWith(a, &bad) catch |e| switch (e) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.NotANumber => unreachable,
-    };
+    const entered = try self.parsed(a);
+    const d = entered.draft;
+    const bad = try a.alloc(Pos, entered.not_numbers.len);
+    for (entered.not_numbers, bad) |n, *pos| pos.* = notANumberPos(n);
     var problems: std.ArrayList(Problem) = .empty;
-    for (bad.items) |p| try problems.append(a, .{ .at = p, .msg = text.not_a_number.in(self.lang) });
+    for (bad) |p| try problems.append(a, .{ .at = p, .msg = text.not_a_number.in(self.lang) });
     for (try zigferd.check(a, d)) |p| {
         const at = problemPos(p);
         // A field that is not a number is also reported as missing.
-        if (at) |pos| if (containsPos(bad.items, pos)) continue;
+        if (at) |pos| if (containsPos(bad, pos)) continue;
         try problems.append(a, .{ .at = at, .msg = catalog.message(p.err, self.lang) });
     }
     std.mem.sort(Problem, problems.items, {}, problemBefore);
