@@ -1,5 +1,7 @@
 # zigferd
 
+[![test](https://github.com/tbsklg/zigferd/actions/workflows/test.yml/badge.svg)](https://github.com/tbsklg/zigferd/actions/workflows/test.yml)
+
 In Germany, invoices between businesses have to be e-invoices: a PDF from a
 word processor no longer counts, the data must be machine-readable. For a
 few invoices a month, accounting software or an online service is overkill.
