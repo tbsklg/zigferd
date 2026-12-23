@@ -46,10 +46,13 @@ pub fn draw(e: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     var title: std.ArrayList(u8) = .empty;
     try title.print(a, " {s}", .{text.title.in(e.lang)});
     if (e.stem.items.len > 0) try title.print(a, " · {s}", .{e.stem.items});
-    if (e.dirty) try title.appendSlice(a, " *");
+    switch (e.draft_state) {
+        .unsaved_changes => try title.appendSlice(a, " *"),
+        .saved => {},
+    }
 
     const bars: vaxis.Style = .{ .reverse = true };
-    const body = if (e.help_open)
+    const body = if (e.help == .open)
         try help(e, a)
     else if (e.prompt == .open)
         try draftList(e, a, max.height - 4)
@@ -89,7 +92,7 @@ fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]con
             const info = catalog.fieldInfo(Editor.fieldAt(pos));
             try out.append(a, try flexRow(a, &.{
                 .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "   {s}", .{info.label.in(lang)}), .{}), label_width), 0),
-                .init(try sized(a, try cell(e, a, pos, chk, false), value_width), 0),
+                .init(try sized(a, try cell(e, a, pos, chk, .form), value_width), 0),
                 .init(try label(a, try std.fmt.allocPrint(a, " {s}", .{try aside(e, a, pos, chk)}), .{ .fg = color.hint }), 1),
             }));
         }
@@ -122,7 +125,7 @@ fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]con
         var cells: std.ArrayList(vxfw.FlexItem) = .empty;
         try cells.append(a, .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "  {d:>2}", .{i + 1}), .{}), number_col), 0));
         for (item_widths, 0..) |w, c| {
-            const cell_widget = try cell(e, a, .{ .row = row, .col = c }, chk, true);
+            const cell_widget = try cell(e, a, .{ .row = row, .col = c }, chk, .table);
             if (c == 0) {
                 try cells.append(a, .init(cell_widget, 1));
                 continue;
@@ -138,7 +141,10 @@ fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]con
         const net: []const u8 = if (chk.nets[i]) |n| try a.dupe(u8, e.formatAmount(&tmp, n, 2)) else "";
         try cells.append(a, .init(try sized(a, try aligned(a, net, .{}, .right), net_width), 0));
         try out.append(a, try flexRow(a, cells.items));
-        if (form.showsPeriodRow(e.focus, row)) try out.append(a, try periodRow(e, a, row, chk));
+        switch (form.periodRow(e.focus, row)) {
+            .shown => try out.append(a, try periodRow(e, a, row, chk)),
+            .hidden => {},
+        }
     }
     if (e.items.items.len == 0) try out.append(a, try label(a, text.no_items.in(lang), dim));
     return out.items;
@@ -153,19 +159,42 @@ fn periodRow(e: *Editor, a: Allocator, row: usize, chk: Check) Allocator.Error!v
     const end: Pos = .{ .row = row, .col = @backingInt(Editor.I.period_end) };
     return flexRow(a, &.{
         .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "       {s}", .{text.period.in(e.lang)}), dim), period_label_width), 0),
-        .init(try sized(a, try cell(e, a, start, chk, true), date_with_cursor_width), 0),
+        .init(try sized(a, try cell(e, a, start, chk, .table), date_with_cursor_width), 0),
         .init(try label(a, "– ", dim), 0),
-        .init(try sized(a, try cell(e, a, end, chk, true), date_with_cursor_width), 0),
+        .init(try sized(a, try cell(e, a, end, chk, .table), date_with_cursor_width), 0),
     });
 }
 
 /// The field's `TextField` while it is focused or filled, else its hint.
 /// Filled number fields are right-aligned text. Clicking focuses it.
-fn cell(e: *Editor, a: Allocator, pos: Pos, chk: Check, in_table: bool) Allocator.Error!vxfw.Widget {
+const Placement = enum { form, table };
+
+const ColumnSize = enum { wide, narrow };
+
+fn columnSize(kind: catalog.Field) ColumnSize {
+    return switch (kind) {
+        .item_description => .wide,
+        else => .narrow,
+    };
+}
+
+fn emptyCellText(e: *Editor, kind: catalog.Field, placement: Placement) []const u8 {
+    const info = catalog.fieldInfo(kind);
+    const hint = info.hint.in(e.lang);
+    if (hint.len > 0) return hint;
+    return switch (placement) {
+        .form => "",
+        .table => switch (columnSize(kind)) {
+            .narrow => text.missing_short.in(e.lang),
+            .wide => requirementText(info.requirement).in(e.lang),
+        },
+    };
+}
+
+fn cell(e: *Editor, a: Allocator, pos: Pos, chk: Check, placement: Placement) Allocator.Error!vxfw.Widget {
     const f = e.field(pos);
     const kind = Editor.fieldAt(pos);
-    const info = catalog.fieldInfo(kind);
-    const focused = e.prompt == null and !e.help_open and std.meta.eql(pos, e.focus);
+    const focused = e.prompt == null and e.help == .closed and std.meta.eql(pos, e.focus);
     const bad = e.shownProblemAt(chk, pos) != null;
     var style: vaxis.Style = .{ .bg = if (focused) color.focus_bg else color.field_bg };
     if (bad) style.fg = color.red;
@@ -175,18 +204,15 @@ fn cell(e: *Editor, a: Allocator, pos: Pos, chk: Check, in_table: bool) Allocato
     else if (f.buf.realLength() > 0)
         if (e.numberStyle(kind) != null) try aligned(a, try Editor.value(a, f), style, .right) else f.widget()
     else blk: {
-        // In the table there is no room beside the field for the requirement.
-        const hint = info.hint.in(e.lang);
-        const shown = if (hint.len > 0) hint else if (!in_table) "" else if (isNarrowColumn(kind)) text.missing_short.in(e.lang) else requirementText(info.requirement).in(e.lang);
-        break :blk try aligned(a, shown, .{ .bg = style.bg, .fg = if (bad) color.red else color.hint }, if (in_table and e.numberStyle(kind) != null) .right else .left);
+        const alignment: @FieldType(vxfw.Text, "text_align") = switch (placement) {
+            .table => if (e.numberStyle(kind) != null) .right else .left,
+            .form => .left,
+        };
+        break :blk try aligned(a, emptyCellText(e, kind, placement), .{ .bg = style.bg, .fg = if (bad) color.red else color.hint }, alignment);
     };
     const c = try a.create(Clickable);
     c.* = .{ .editor = e, .target = .{ .field = pos }, .child = w };
     return c.widget();
-}
-
-fn isNarrowColumn(kind: catalog.Field) bool {
-    return kind != .item_description;
 }
 
 fn requirementText(r: catalog.Requirement) text.Text {
@@ -233,7 +259,10 @@ fn totals(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
     if (chk.invoice == null) {
         // Provisional: dimmed, and no VAT breakdown, to leave room for the count.
         var shown: usize = 0;
-        for (chk.problems) |p| shown += @intFromBool(e.isShown(p));
+        for (chk.problems) |p| shown += switch (e.visibility(p)) {
+            .shown => 1,
+            .hidden => 0,
+        };
         const count = if (shown > 0)
             try text.print(a, e.lang, text.problems_shown, .{shown})
         else
@@ -277,7 +306,15 @@ fn status(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
     }
     if (e.notice.len > 0) {
         const n = &e.notice;
-        return label(a, try std.fmt.allocPrint(a, " {s} {s}", .{ if (n.is_error) "✗" else "✓", n.buf[0..n.len] }), .{ .fg = if (n.is_error) color.red else color.green });
+        const mark: []const u8 = switch (n.kind) {
+            .failure => "✗",
+            .info => "✓",
+        };
+        const fg: vaxis.Color = switch (n.kind) {
+            .failure => color.red,
+            .info => color.green,
+        };
+        return label(a, try std.fmt.allocPrint(a, " {s} {s}", .{ mark, n.buf[0..n.len] }), .{ .fg = fg });
     }
     if (e.focus.row < e.rowCount()) {
         if (e.shownProblemAt(chk, e.focus)) |p| return label(a, try std.fmt.allocPrint(a, " ✗ {s}", .{p.msg}), .{ .fg = color.red });
@@ -491,7 +528,7 @@ test "the help screen lists the keys" {
     const a = arena.allocator();
     const e = try Editor.create(std.testing.allocator);
     defer e.destroy();
-    e.help_open = true;
+    e.help = .open;
     const rows = try render(e, a, 80, 24);
     try std.testing.expect(screenHas(rows, "Ctrl-Space"));
 }

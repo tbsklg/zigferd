@@ -24,7 +24,7 @@ pub fn main(init: std.process.Init) !void {
     const path = args.next();
     if (path) |p| try load(gpa, io, editor, p) else try editor.prefill();
     if (try configPath(arena, env, "XDG_STATE_HOME", ".local/state", "recovery.json")) |p| {
-        try files.setRecoveryPath(editor, io, p, path == null);
+        try files.setRecoveryPath(editor, io, p, if (path == null) .offer_restore else .ignore);
     }
 
     var buffer: [1024]u8 = undefined;
@@ -86,4 +86,6 @@ fn fail(io: std.Io, path: []const u8, why: []const u8) noreturn {
 test {
     _ = Editor;
     _ = @import("layout.zig");
+    _ = @import("date_step.zig");
+    _ = @import("keymap.zig");
 }

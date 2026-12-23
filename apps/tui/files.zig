@@ -31,8 +31,8 @@ pub fn save(e: *Editor, io: Io, kind: Editor.SaveKind) void {
     var arena = std.heap.ArenaAllocator.init(e.gpa);
     defer arena.deinit();
     saveIn(e, arena.allocator(), io, kind) catch |err| switch (err) {
-        error.OutOfMemory => e.setNotice(true, text.out_of_memory, .{}),
-        error.NotANumber => e.setNotice(true, text.not_saved_nan, .{}),
+        error.OutOfMemory => e.setNotice(.failure, text.out_of_memory, .{}),
+        error.NotANumber => e.setNotice(.failure, text.not_saved_nan, .{}),
         error.Invalid, error.WriteFailed => {},
     };
 }
@@ -42,26 +42,26 @@ fn saveIn(e: *Editor, a: Allocator, io: Io, kind: Editor.SaveKind) error{ OutOfM
     const d = try e.draft(a);
     if (kind == .pdf) {
         const inv = (try e.check(a)).invoice orelse {
-            e.setNotice(true, text.not_saved, .{});
+            e.setNotice(.failure, text.not_saved, .{});
             return error.Invalid;
         };
         try writeFile(e, io, paths[0], try zigferd.renderPdf(a, inv));
     }
     try writeFile(e, io, paths[paths.len - 1], try zigferd.encodeJson(a, d));
-    e.dirty = false;
+    e.draft_state = .saved;
     deleteRecovery(e, io);
     switch (kind) {
         .pdf => {
-            e.setNotice(false, text.wrote_pdf, .{ paths[0], paths[1] });
+            e.setNotice(.info, text.wrote_pdf, .{ paths[0], paths[1] });
             try rememberInvoice(e, io, d);
         },
-        .json => e.setNotice(false, text.wrote, .{paths[0]}),
+        .json => e.setNotice(.info, text.wrote, .{paths[0]}),
     }
 }
 
 fn writeFile(e: *Editor, io: Io, path: []const u8, data: []const u8) error{WriteFailed}!void {
     e.dir.writeFile(io, .{ .sub_path = path, .data = data }) catch |err| {
-        e.setNotice(true, text.write_failed, .{ path, @errorName(err) });
+        e.setNotice(.failure, text.write_failed, .{ path, @errorName(err) });
         return error.WriteFailed;
     };
 }
@@ -72,16 +72,16 @@ pub fn open(e: *Editor, io: Io, path: []const u8) Allocator.Error!void {
     defer arena.deinit();
     const a = arena.allocator();
     const json = e.dir.readFileAlloc(io, path, a, .limited(max_input)) catch |err|
-        return e.setNotice(true, text.read_failed, .{ path, @errorName(err) });
+        return e.setNotice(.failure, text.read_failed, .{ path, @errorName(err) });
     const d = zigferd.decodeJson(a, json) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return e.setNotice(true, text.not_a_draft, .{path}),
+        else => return e.setNotice(.failure, text.not_a_draft, .{path}),
     };
     try e.clear();
     try e.load(d, Editor.stripExtension(path));
-    e.dirty = false;
-    e.unrecovered = false;
-    e.setNotice(false, text.opened, .{path});
+    e.draft_state = .saved;
+    e.recovery_state = .written;
+    e.setNotice(.info, text.opened, .{path});
 }
 
 /// The `.json` files in `e.dir`, newest first, for the open prompt.
@@ -117,26 +117,35 @@ pub fn listDrafts(e: *Editor, io: Io) Allocator.Error!void {
 
 /// Enables autosave to `path`. If a recovery file from an earlier session
 /// exists, asks whether to restore it.
-pub fn setRecoveryPath(e: *Editor, io: Io, path: []const u8, offer_restore: bool) Allocator.Error!void {
+pub const EarlierRecovery = enum { offer_restore, ignore };
+
+pub fn setRecoveryPath(e: *Editor, io: Io, path: []const u8, earlier: EarlierRecovery) Allocator.Error!void {
     e.recovery_path.clearRetainingCapacity();
     try e.recovery_path.appendSlice(e.gpa, path);
-    if (!offer_restore) return;
+    switch (earlier) {
+        .ignore => return,
+        .offer_restore => {},
+    }
     e.dir.access(io, path, .{}) catch return;
     e.prompt = .restore;
 }
 
 pub fn autosave(e: *Editor, io: Io) void {
-    if (!e.unrecovered or e.recovery_path.items.len == 0) return;
+    switch (e.recovery_state) {
+        .written => return,
+        .changes_to_write => {},
+    }
+    if (e.recovery_path.items.len == 0) return;
     var arena = std.heap.ArenaAllocator.init(e.gpa);
     defer arena.deinit();
     const a = arena.allocator();
     const json = zigferd.encodeJson(a, e.draftLenient(a) catch return) catch return;
     writeCreatingDir(e, io, e.recovery_path.items, json) catch return;
-    e.unrecovered = false;
+    e.recovery_state = .written;
 }
 
 pub fn deleteRecovery(e: *Editor, io: Io) void {
-    e.unrecovered = false;
+    e.recovery_state = .written;
     if (e.recovery_path.items.len == 0) return;
     e.dir.deleteFile(io, e.recovery_path.items) catch {};
 }
@@ -146,15 +155,15 @@ pub fn restoreRecovery(e: *Editor, io: Io) Allocator.Error!void {
     defer arena.deinit();
     const a = arena.allocator();
     const json = e.dir.readFileAlloc(io, e.recovery_path.items, a, .limited(max_input)) catch |err|
-        return e.setNotice(true, text.read_failed, .{ e.recovery_path.items, @errorName(err) });
+        return e.setNotice(.failure, text.read_failed, .{ e.recovery_path.items, @errorName(err) });
     const d = zigferd.decodeJson(a, json) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return e.setNotice(true, text.recovery_damaged, .{}),
+        else => return e.setNotice(.failure, text.recovery_damaged, .{}),
     };
     try e.clear();
     try e.load(d, "");
     e.markChanged();
-    e.setNotice(false, text.restored, .{});
+    e.setNotice(.info, text.restored, .{});
 }
 
 fn writeCreatingDir(e: *Editor, io: Io, path: []const u8, data: []const u8) !void {
@@ -172,11 +181,11 @@ pub fn loadProfile(e: *Editor, io: Io, path: []const u8) Allocator.Error!void {
     const a = e.profile_arena.allocator();
     const src = e.dir.readFileAlloc(io, path, a, .limited(max_input)) catch |err| switch (err) {
         error.FileNotFound => return,
-        else => return e.setNotice(true, text.read_failed, .{ path, @errorName(err) }),
+        else => return e.setNotice(.failure, text.read_failed, .{ path, @errorName(err) }),
     };
     e.profile = zigferd.decodeProfile(a, src) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        else => return e.setNotice(true, text.not_a_draft, .{path}),
+        else => return e.setNotice(.failure, text.not_a_draft, .{path}),
     };
 }
 
@@ -192,13 +201,13 @@ fn rememberInvoice(e: *Editor, io: Io, d: zigferd.Draft) Allocator.Error!void {
         p.currency = try a.dupe(u8, d.currency);
     }
     e.profile = p;
-    writeProfile(e, io) catch |err| e.setNotice(true, text.profile_failed, .{@errorName(err)});
+    writeProfile(e, io) catch |err| e.setNotice(.failure, text.profile_failed, .{@errorName(err)});
 }
 
 /// Alt-P: the current seller and currency become the profile's.
 pub fn saveSellerProfile(e: *Editor, io: Io) void {
-    saveSellerIn(e, io) catch |err| return e.setNotice(true, text.profile_failed, .{@errorName(err)});
-    e.setNotice(false, text.profile_saved, .{});
+    saveSellerIn(e, io) catch |err| return e.setNotice(.failure, text.profile_failed, .{@errorName(err)});
+    e.setNotice(.info, text.profile_saved, .{});
 }
 
 fn saveSellerIn(e: *Editor, io: Io) !void {
@@ -288,7 +297,7 @@ test "the PDF is saved with its draft, asking before overwriting" {
 
     try h.press(ctrl('p'));
     try h.press(enter);
-    try std.testing.expect(!h.editor.dirty);
+    try std.testing.expectEqual(Editor.DraftState.saved, h.editor.draft_state);
     try std.testing.expect(std.mem.startsWith(u8, try h.read(a, "RE_1_2.pdf"), "%PDF"));
     try std.testing.expectEqualStrings("RE 1/2", (try zigferd.decodeJson(a, try h.read(a, "RE_1_2.json"))).invoiceNumber);
 
@@ -372,13 +381,13 @@ test "Ctrl-O opens a draft" {
     try h.press(ctrl('o'));
     try h.typeText("bad.json");
     try h.press(enter);
-    try std.testing.expect(h.editor.notice.is_error);
+    try std.testing.expectEqual(Editor.NoticeKind.failure, h.editor.notice.kind);
     try h.press(ctrl('o'));
     try h.typeText("old.json");
     try h.press(enter);
     try std.testing.expectEqualStrings("RE 1/2", try Editor.value(a, &h.editor.header[0]));
     try std.testing.expectEqualStrings("old", h.editor.stem.items);
-    try std.testing.expect(!h.editor.dirty);
+    try std.testing.expectEqual(Editor.DraftState.saved, h.editor.draft_state);
 }
 
 test "unsaved changes are autosaved and offered on the next start" {
@@ -391,7 +400,7 @@ test "unsaved changes are autosaved and offered on the next start" {
         const e = try Editor.create(std.testing.allocator);
         defer e.destroy();
         e.dir = tmp.dir;
-        try setRecoveryPath(e, std.testing.io, "state/recovery.json", true);
+        try setRecoveryPath(e, std.testing.io, "state/recovery.json", .offer_restore);
         try std.testing.expect(e.prompt == null);
         try Editor.setText(&e.header[0], "RE-9");
         try Editor.setText(&e.items.items[0].fields[1], "x");
@@ -401,11 +410,11 @@ test "unsaved changes are autosaved and offered on the next start" {
     var h = try Harness.init();
     defer h.deinit();
     h.editor.dir = tmp.dir;
-    try setRecoveryPath(h.editor, std.testing.io, "state/recovery.json", true);
+    try setRecoveryPath(h.editor, std.testing.io, "state/recovery.json", .offer_restore);
     try std.testing.expectEqual(Editor.PromptKind.restore, h.editor.prompt.?);
     try h.typeText("y");
     try std.testing.expectEqualStrings("RE-9", try Editor.value(a, &h.editor.header[0]));
-    try std.testing.expect(h.editor.dirty);
+    try std.testing.expectEqual(Editor.DraftState.unsaved_changes, h.editor.draft_state);
 
     // Saving the draft makes the recovery file obsolete.
     try h.press(ctrl('s'));

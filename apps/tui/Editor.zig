@@ -13,6 +13,8 @@ const text = @import("text.zig");
 const view = @import("view.zig");
 const files = @import("files.zig");
 const layout = @import("layout.zig");
+const date_step = @import("date_step.zig");
+const keymap = @import("keymap.zig");
 const Allocator = std.mem.Allocator;
 const Key = vaxis.Key;
 const TextField = vxfw.TextField;
@@ -28,14 +30,10 @@ today: ?Date = null,
 header: [header_fields.len]TextField,
 seller: [party_len]TextField,
 buyer: [party_len]TextField,
-/// Fields the user has left once; only their problems are shown until
-/// `show_all`.
-header_visited: [header_fields.len]bool = @splat(false),
-seller_visited: [party_len]bool = @splat(false),
-buyer_visited: [party_len]bool = @splat(false),
-/// Show the problems of untouched fields too: after a save attempt, F8 or
-/// loading a draft.
-show_all: bool = false,
+header_visits: [header_fields.len]Visit = @splat(.untouched),
+seller_visits: [party_len]Visit = @splat(.untouched),
+buyer_visits: [party_len]Visit = @splat(.untouched),
+problem_scope: ProblemScope = .left_fields,
 items: std.ArrayList(*ItemRow) = .empty,
 /// Deleted rows are kept until `destroy`: the focus handler may still hold
 /// a widget pointing at them.
@@ -44,12 +42,9 @@ spare: std.ArrayList(*ItemRow) = .empty,
 undo: ?struct { row: *ItemRow, at: usize } = null,
 focus: Pos = .{ .row = 0 },
 list: vxfw.ListView = .{ .children = .{ .slice = &.{} }, .draw_cursor = false },
-help_open: bool = false,
-/// Changes that are not in a saved draft yet. Writing a PDF saves the draft
-/// next to it; a PDF alone cannot be edited again.
-dirty: bool = false,
-/// Changes that are not in the recovery file yet.
-unrecovered: bool = false,
+help: Help = .closed,
+draft_state: DraftState = .saved,
+recovery_state: RecoveryState = .written,
 /// Files are read and written relative to this directory.
 dir: std.Io.Dir = .cwd(),
 /// Where unsaved changes are autosaved; empty disables autosave.
@@ -73,8 +68,7 @@ drafts: std.ArrayList([]u8) = .empty,
 draft_filter: std.ArrayList(u8) = .empty,
 /// The suggestion put into the open prompt with ↑ / ↓ / Tab.
 draft_pick: ?usize = null,
-/// Inside a bracketed paste: Enter, Tab and Esc are text, not commands.
-pasting: bool = false,
+paste: Paste = .none,
 /// An Escape held back, and what followed it: libvaxis reports `ESC [200~`
 /// split over two reads (WSL in Windows Terminal) as Escape plus typed keys.
 esc: ?struct { len: u3 = 0, buf: [5]u8 = undefined } = null,
@@ -86,10 +80,19 @@ customer_prefix: std.ArrayList(u8) = .empty,
 
 pub const ItemRow = struct {
     fields: [item_fields.len]TextField,
-    visited: [item_fields.len]bool = @splat(false),
+    visits: [item_fields.len]Visit = @splat(.untouched),
 };
 
 pub const Pos = layout.Pos;
+
+pub const Visit = enum { untouched, left };
+pub const ProblemScope = enum { left_fields, all_fields };
+pub const Help = enum { closed, open };
+pub const DraftState = enum { saved, unsaved_changes };
+pub const RecoveryState = enum { written, changes_to_write };
+pub const Paste = enum { none, in_progress };
+pub const NoticeKind = enum { info, failure };
+pub const Visibility = enum { hidden, shown };
 
 pub const PromptKind = enum { save_pdf, save_json, open, quit, overwrite, restore, discard };
 pub const SaveKind = enum { pdf, json };
@@ -97,7 +100,7 @@ pub const SaveKind = enum { pdf, json };
 pub const Notice = struct {
     buf: [300]u8 = undefined,
     len: usize = 0,
-    is_error: bool = false,
+    kind: NoticeKind = .info,
 };
 
 const autosave_ms = 3000;
@@ -201,11 +204,11 @@ pub fn field(self: *Editor, pos: Pos) *TextField {
     return &self.items.items[pos.row - items_row].fields[pos.col];
 }
 
-fn visited(self: *Editor, pos: Pos) *bool {
-    if (pos.row < seller_row) return &self.header_visited[pos.row];
-    if (pos.row < buyer_row) return &self.seller_visited[pos.row - seller_row];
-    if (pos.row < items_row) return &self.buyer_visited[pos.row - buyer_row];
-    return &self.items.items[pos.row - items_row].visited[pos.col];
+fn visit(self: *Editor, pos: Pos) *Visit {
+    if (pos.row < seller_row) return &self.header_visits[pos.row];
+    if (pos.row < buyer_row) return &self.seller_visits[pos.row - seller_row];
+    if (pos.row < items_row) return &self.buyer_visits[pos.row - buyer_row];
+    return &self.items.items[pos.row - items_row].visits[pos.col];
 }
 
 pub fn rowCount(self: *const Editor) usize {
@@ -217,7 +220,7 @@ pub fn form(self: *const Editor, a: Allocator) Allocator.Error!layout.Form {
     for (self.items.items, items) |r, *out| {
         const start = &r.fields[@backingInt(I.period_start)];
         const end = &r.fields[@backingInt(I.period_end)];
-        out.* = .{ .has_period = start.buf.realLength() > 0 or end.buf.realLength() > 0 };
+        out.* = .{ .period = if (start.buf.realLength() > 0 or end.buf.realLength() > 0) .entered else .empty };
     }
     return .{
         .seller_row = seller_row,
@@ -226,13 +229,6 @@ pub fn form(self: *const Editor, a: Allocator) Allocator.Error!layout.Form {
         .table_cols = table_cols,
         .item_cols = item_fields.len,
         .items = items,
-    };
-}
-
-fn isDateField(f: catalog.Field) bool {
-    return switch (f) {
-        .issue_date, .due_date, .period_start, .period_end, .item_period_start, .item_period_end => true,
-        else => false,
     };
 }
 
@@ -251,10 +247,7 @@ pub fn formatAmount(self: *const Editor, buf: *[32]u8, v: i64, min_decimals: u2)
 }
 
 pub fn formatDate(self: *const Editor, buf: *[10]u8, d: Date) []const u8 {
-    return switch (self.lang) {
-        .de => d.ddmmyyyy(buf),
-        .en => d.iso8601(buf),
-    };
+    return date_step.format(buf, d, self.lang);
 }
 
 pub fn value(a: Allocator, f: *const TextField) Allocator.Error![]const u8 {
@@ -296,8 +289,7 @@ pub fn load(self: *Editor, d: zigferd.Draft, stem: []const u8) Allocator.Error!v
         }
     }
     if (self.items.items.len == 0) _ = try self.insertItem(0);
-    // A loaded draft was typed before: show everything that is still wrong.
-    self.show_all = true;
+    self.problem_scope = .all_fields;
 }
 
 pub fn loadParty(fields: *[party_len]TextField, p: zigferd.DraftParty) Allocator.Error!void {
@@ -310,15 +302,15 @@ pub fn clear(self: *Editor) Allocator.Error!void {
     for (&self.header) |*f| f.clearRetainingCapacity();
     for (&self.seller) |*f| f.clearRetainingCapacity();
     for (&self.buyer) |*f| f.clearRetainingCapacity();
-    self.header_visited = @splat(false);
-    self.seller_visited = @splat(false);
-    self.buyer_visited = @splat(false);
+    self.header_visits = @splat(.untouched);
+    self.seller_visits = @splat(.untouched);
+    self.buyer_visits = @splat(.untouched);
     while (self.items.items.len > 0) self.removeItem(self.items.items.len - 1);
     if (self.undo) |u| try self.spare.append(self.gpa, u.row);
     self.undo = null;
     _ = try self.insertItem(0);
     self.stem.clearRetainingCapacity();
-    self.show_all = false;
+    self.problem_scope = .left_fields;
     self.focus = .{ .row = 0 };
     self.list.scroll = .{};
 }
@@ -340,8 +332,8 @@ pub fn prefill(self: *Editor) Allocator.Error!void {
         try setText(&self.header[@backingInt(H.issue_date)], self.formatDate(&buf, d));
         try setText(&self.header[@backingInt(H.number)], try zigferd.nextInvoiceNumber(a, p.lastInvoiceNumber, d.year));
     }
-    self.dirty = false;
-    self.unrecovered = false;
+    self.draft_state = .saved;
+    self.recovery_state = .written;
 }
 
 // ---------------------------------------------------------------- draft
@@ -499,16 +491,26 @@ fn problemPos(p: zigferd.Problem) ?Pos {
     return .{ .row = items_row + (p.item orelse 0), .col = col };
 }
 
-/// Problems of untouched fields stay hidden until the first save attempt.
-pub fn isShown(self: *Editor, p: Problem) bool {
-    if (self.show_all) return true;
-    const at = p.at orelse return false;
-    return self.visited(at).*;
+pub fn visibility(self: *Editor, p: Problem) Visibility {
+    switch (self.problem_scope) {
+        .all_fields => return .shown,
+        .left_fields => {},
+    }
+    const at = p.at orelse return .hidden;
+    return switch (self.visit(at).*) {
+        .left => .shown,
+        .untouched => .hidden,
+    };
 }
 
 pub fn shownProblemAt(self: *Editor, chk: Check, pos: Pos) ?Problem {
     for (chk.problems) |p| {
-        if (p.at) |at| if (std.meta.eql(at, pos) and self.isShown(p)) return p;
+        const at = p.at orelse continue;
+        if (!std.meta.eql(at, pos)) continue;
+        switch (self.visibility(p)) {
+            .shown => return p,
+            .hidden => {},
+        }
     }
     return null;
 }
@@ -551,11 +553,11 @@ fn typeErasedCapture(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event
         .key_press => |key| try self.receiveKey(ctx, key),
         .paste_start => {
             try self.flushEscape(ctx);
-            self.pasting = true;
+            self.paste = .in_progress;
             ctx.consume_event = true;
         },
         .paste_end => {
-            self.pasting = false;
+            self.paste = .none;
             ctx.consume_event = true;
         },
         else => {},
@@ -565,19 +567,45 @@ fn typeErasedCapture(ptr: *anyopaque, ctx: *vxfw.EventContext, event: vxfw.Event
 const paste_start = "[200~";
 const paste_end = "[201~";
 
+const PasteMarker = enum {
+    start,
+    end,
+
+    fn bytes(m: PasteMarker) []const u8 {
+        return switch (m) {
+            .start => paste_start,
+            .end => paste_end,
+        };
+    }
+
+    fn paste(m: PasteMarker) Paste {
+        return switch (m) {
+            .start => .in_progress,
+            .end => .none,
+        };
+    }
+};
+
+fn continuedMarker(held: []const u8, c: ?u8) ?PasteMarker {
+    const next = c orelse return null;
+    for ([_]PasteMarker{ .start, .end }) |m| {
+        const want = m.bytes();
+        if (next == want[held.len] and std.mem.eql(u8, held, want[0..held.len])) return m;
+    }
+    return null;
+}
+
 /// Keys as libvaxis reports them: holds an Escape back until it is clear
 /// whether it starts a paste marker.
 pub fn receiveKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!void {
     if (self.esc) |*e| {
         const c = typedChar(key);
-        const want_start = c == paste_start[e.len] and std.mem.eql(u8, e.buf[0..e.len], paste_start[0..e.len]);
-        const want_end = c == paste_end[e.len] and std.mem.eql(u8, e.buf[0..e.len], paste_end[0..e.len]);
-        if (want_start or want_end) {
+        if (continuedMarker(e.buf[0..e.len], c)) |m| {
             e.buf[e.len] = c.?;
             e.len += 1;
-            if (e.len == paste_start.len) {
+            if (e.len == m.bytes().len) {
                 self.esc = null;
-                self.pasting = want_start;
+                self.paste = m.paste();
             }
             ctx.consume_event = true;
             return;
@@ -605,83 +633,72 @@ pub fn flushEscape(self: *Editor, ctx: *vxfw.EventContext) anyerror!void {
     ctx.redraw = true;
 }
 
-fn isCtrlSpace(key: Key) bool {
-    // Terminals without the kitty keyboard protocol send NUL, i.e. Ctrl-@.
-    return key.matches(Key.space, .{ .ctrl = true }) or key.matches('@', .{ .ctrl = true });
-}
-
-/// The character typed without Ctrl or Alt, if it is one byte.
-fn typedChar(key: Key) ?u8 {
-    if (key.mods.ctrl or key.mods.alt) return null;
-    const t = key.text orelse return null;
-    return if (t.len == 1) t[0] else null;
-}
-
 /// Form-level keys; all other keys go on to the focused `TextField`.
 pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!void {
-    if (self.help_open) {
-        self.help_open = false;
-        return ctx.consumeAndRedraw();
-    }
-    if (self.pasting) {
-        const target = if (self.prompt != null) &self.prompt_field else self.field(self.focus);
-        if (key.matches(Key.enter, .{}) or key.matches(Key.tab, .{}) or key.matches(Key.escape, .{}))
+    switch (self.help) {
+        .open => {
+            self.help = .closed;
             return ctx.consumeAndRedraw();
-        return self.forwardKey(ctx, target, key);
+        },
+        .closed => {},
+    }
+    switch (self.paste) {
+        .in_progress => {
+            const target = if (self.prompt != null) &self.prompt_field else self.field(self.focus);
+            if (key.matches(Key.enter, .{}) or key.matches(Key.tab, .{}) or key.matches(Key.escape, .{}))
+                return ctx.consumeAndRedraw();
+            return self.forwardKey(ctx, target, key);
+        },
+        .none => {},
     }
     if (self.prompt) |kind| return self.capturePromptKey(ctx, kind, key);
     self.notice.len = 0;
-    if (!isCtrlSpace(key)) self.customer_cycle = null;
-
-    if (key.matches(Key.f1, .{})) {
-        self.help_open = true;
-    } else if (key.matches(Key.tab, .{}) or key.matches(Key.enter, .{})) {
-        try self.move(ctx, .next);
-    } else if (key.matches(Key.tab, .{ .shift = true })) {
-        try self.move(ctx, .prev);
-    } else if (key.matches(Key.up, .{ .alt = true })) {
-        try self.moveItem(ctx, -1);
-    } else if (key.matches(Key.down, .{ .alt = true })) {
-        try self.moveItem(ctx, 1);
-    } else if (key.matches(Key.up, .{})) {
-        try self.move(ctx, .up);
-    } else if (key.matches(Key.down, .{})) {
-        try self.move(ctx, .down);
-    } else if (key.matches(Key.page_up, .{})) {
-        try self.move(ctx, .page_up);
-    } else if (key.matches(Key.page_down, .{})) {
-        try self.move(ctx, .page_down);
-    } else if (sectionKey(key)) |s| {
-        try self.setFocus(ctx, .{ .row = @min(section_rows[s], self.rowCount() - 1) });
-    } else if (key.matches(Key.f8, .{})) {
-        try self.nextProblem(ctx);
-    } else if (isCtrlSpace(key)) {
-        try self.choose(ctx);
-    } else if (typedChar(key) == '+' and try self.stepDate(1)) {
-        //
-    } else if (typedChar(key) == '-' and try self.stepDate(-1)) {
-        //
-    } else if (key.matches('n', .{ .ctrl = true })) {
-        try self.addItem(ctx);
-    } else if (key.matches('d', .{ .ctrl = true })) {
-        try self.deleteItem(ctx);
-    } else if (key.matches('z', .{ .ctrl = true })) {
-        try self.undoDelete(ctx);
-    } else if (key.matches('c', .{ .alt = true })) {
-        try self.duplicateItem(ctx);
-    } else if (key.matches('s', .{ .ctrl = true })) {
-        try self.openPrompt(ctx, .save_json);
-    } else if (key.matches('p', .{ .ctrl = true })) {
-        try self.startPdfSave(ctx);
-    } else if (key.matches('o', .{ .ctrl = true })) {
-        try self.confirmDiscard(ctx, .open);
-    } else if (key.matches('n', .{ .alt = true })) {
-        try self.confirmDiscard(ctx, .new);
-    } else if (key.matches('p', .{ .alt = true })) {
-        files.saveSellerProfile(self, ctx.io);
-    } else if (isQuit(key)) {
-        if (self.dirty) try self.openPrompt(ctx, .quit) else ctx.quit = true;
-    } else return self.forwardKey(ctx, self.field(self.focus), key);
+    const cmd = keymap.command(key) orelse {
+        self.customer_cycle = null;
+        return self.forwardKey(ctx, self.field(self.focus), key);
+    };
+    switch (cmd) {
+        .suggest => {},
+        else => self.customer_cycle = null,
+    }
+    switch (cmd) {
+        .help => self.help = .open,
+        .move => |m| try self.move(ctx, m),
+        .move_item => |d| try self.moveItem(ctx, switch (d) {
+            .up => -1,
+            .down => 1,
+        }),
+        .jump_to => |s| try self.setFocus(ctx, .{ .row = @min(section_rows[@backingInt(s)], self.rowCount() - 1) }),
+        .next_problem => try self.nextProblem(ctx),
+        .suggest => try self.choose(ctx),
+        .step_date => |days| {
+            var arena = std.heap.ArenaAllocator.init(self.gpa);
+            defer arena.deinit();
+            const a = arena.allocator();
+            const f = self.field(self.focus);
+            switch (try date_step.step(a, fieldAt(self.focus), try value(a, f), days, self.lang)) {
+                .not_a_date => return self.forwardKey(ctx, f, key),
+                .at_limit => {},
+                .becomes => |t| {
+                    try setText(f, t);
+                    self.markChanged();
+                },
+            }
+        },
+        .add_item => try self.addItem(ctx),
+        .delete_item => try self.deleteItem(ctx),
+        .undo_delete => try self.undoDelete(ctx),
+        .duplicate_item => try self.duplicateItem(ctx),
+        .save_draft => try self.openPrompt(ctx, .save_json),
+        .save_pdf => try self.startPdfSave(ctx),
+        .open_draft => try self.confirmDiscard(ctx, .open),
+        .new_invoice => try self.confirmDiscard(ctx, .new),
+        .save_seller_profile => files.saveSellerProfile(self, ctx.io),
+        .quit => switch (self.draft_state) {
+            .unsaved_changes => try self.openPrompt(ctx, .quit),
+            .saved => ctx.quit = true,
+        },
+    }
     ctx.consumeAndRedraw();
 }
 
@@ -694,21 +711,9 @@ fn forwardKey(self: *Editor, ctx: *vxfw.EventContext, f: *TextField, key: Key) a
     ctx.consumeAndRedraw();
 }
 
-fn sectionKey(key: Key) ?usize {
-    for ("1234", 0..) |c, i| {
-        if (key.matches(c, .{ .alt = true })) return i;
-    }
-    return null;
-}
-
-/// Ctrl-C works where Ctrl-Q is taken, e.g. in the VS Code terminal.
-fn isQuit(key: Key) bool {
-    return key.matches('c', .{ .ctrl = true }) or key.matches('q', .{ .ctrl = true });
-}
-
-fn isYes(key: Key) bool {
-    return key.matchesAny(&.{ 'y', 'Y', 'j', 'J' }, .{}) or key.matchesAny(&.{ 'y', 'j' }, .{ .shift = true });
-}
+const isQuit = keymap.isQuit;
+const isYes = keymap.isYes;
+const typedChar = keymap.typedChar;
 
 fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, key: Key) anyerror!void {
     switch (kind) {
@@ -721,7 +726,7 @@ fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, ke
         },
         .overwrite => {
             try self.closePrompt(ctx);
-            if (isYes(key)) files.save(self, ctx.io, self.pending_save) else self.setNotice(false, text.not_saved, .{});
+            if (isYes(key)) files.save(self, ctx.io, self.pending_save) else self.setNotice(.info, text.not_saved, .{});
             ctx.consumeAndRedraw();
         },
         .restore => {
@@ -764,7 +769,7 @@ fn capturePromptKey(self: *Editor, ctx: *vxfw.EventContext, kind: PromptKind, ke
 
 /// Focuses a field the user clicked.
 pub fn click(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Error!void {
-    if (self.prompt != null or self.help_open or pos.row >= self.rowCount()) return;
+    if (self.prompt != null or self.help == .open or pos.row >= self.rowCount()) return;
     self.notice.len = 0;
     self.customer_cycle = null;
     try self.setFocus(ctx, pos);
@@ -777,8 +782,8 @@ fn onChange(ptr: ?*anyopaque, _: *vxfw.EventContext, _: []const u8) anyerror!voi
 }
 
 pub fn markChanged(self: *Editor) void {
-    self.dirty = true;
-    self.unrecovered = true;
+    self.draft_state = .unsaved_changes;
+    self.recovery_state = .changes_to_write;
 }
 
 fn onPromptSubmit(ptr: ?*anyopaque, ctx: *vxfw.EventContext, input: []const u8) anyerror!void {
@@ -800,7 +805,7 @@ fn onPromptSubmit(ptr: ?*anyopaque, ctx: *vxfw.EventContext, input: []const u8) 
     if (try files.targetExists(self, arena.allocator(), ctx.io, save_kind)) |existing| {
         self.pending_save = save_kind;
         self.prompt = .overwrite;
-        self.setNoticeText(false, existing);
+        self.setNoticeText(.info, existing);
     } else files.save(self, ctx.io, save_kind);
 }
 
@@ -812,9 +817,9 @@ fn startPdfSave(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     const a = arena.allocator();
     const chk = try self.check(a);
     if (chk.problems.len == 0) return self.openPrompt(ctx, .save_pdf);
-    self.show_all = true;
+    self.problem_scope = .all_fields;
     const first = chk.problems[0];
-    self.setNotice(true, text.not_saved_because, .{ try self.location(a, first.at), first.msg });
+    self.setNotice(.failure, text.not_saved_because, .{ try self.location(a, first.at), first.msg });
     if (first.at) |at| try self.setFocus(ctx, at);
 }
 
@@ -895,9 +900,10 @@ fn closePrompt(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
 
 fn confirmDiscard(self: *Editor, ctx: *vxfw.EventContext, then: @FieldType(Editor, "after_discard")) Allocator.Error!void {
     self.after_discard = then;
-    if (self.dirty) {
-        self.prompt = .discard;
-    } else try self.afterDiscard(ctx);
+    switch (self.draft_state) {
+        .unsaved_changes => self.prompt = .discard,
+        .saved => try self.afterDiscard(ctx),
+    }
 }
 
 fn afterDiscard(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
@@ -906,7 +912,7 @@ fn afterDiscard(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
         .new => {
             try self.clear();
             try self.prefill();
-            self.setNotice(false, text.new_invoice, .{});
+            self.setNotice(.info, text.new_invoice, .{});
             try self.setFocus(ctx, .{ .row = 0 });
         },
     }
@@ -929,17 +935,17 @@ pub fn stripExtension(path: []const u8) []const u8 {
     return path;
 }
 
-pub fn setNotice(self: *Editor, is_error: bool, comptime t: text.Text, args: anytype) void {
+pub fn setNotice(self: *Editor, kind: NoticeKind, comptime t: text.Text, args: anytype) void {
     const s = text.bufPrint(&self.notice.buf, self.lang, t, args);
     self.notice.len = s.len;
-    self.notice.is_error = is_error;
+    self.notice.kind = kind;
 }
 
-fn setNoticeText(self: *Editor, is_error: bool, s: []const u8) void {
+fn setNoticeText(self: *Editor, kind: NoticeKind, s: []const u8) void {
     const n = @min(s.len, self.notice.buf.len);
     @memcpy(self.notice.buf[0..n], s[0..n]);
     self.notice.len = n;
-    self.notice.is_error = is_error;
+    self.notice.kind = kind;
 }
 
 // ---------------------------------------------------------------- focus
@@ -961,7 +967,7 @@ pub fn setFocus(self: *Editor, ctx: *vxfw.EventContext, pos: Pos) Allocator.Erro
 }
 
 fn leave(self: *Editor, pos: Pos) Allocator.Error!void {
-    self.visited(pos).* = true;
+    self.visit(pos).* = .left;
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const f = self.field(pos);
@@ -970,7 +976,7 @@ fn leave(self: *Editor, pos: Pos) Allocator.Error!void {
     var buf: [32]u8 = undefined;
     const kind = fieldAt(pos);
     const tidy: ?[]const u8 = switch (kind) {
-        .issue_date, .due_date, .period_start, .period_end, .item_period_start, .item_period_end => if (Date.parseInput(t)) |d| self.formatDate(buf[0..10], d) else null,
+        .issue_date, .due_date, .period_start, .period_end, .item_period_start, .item_period_end => if (Date.parseInput(t)) |d| date_step.format(buf[0..10], d, self.lang) else null,
         .currency, .seller_country, .buyer_country, .item_unit => if (t.len <= buf.len) std.ascii.upperString(&buf, t) else null,
         .item_quantity, .item_unit_price, .item_tax_rate => blk: {
             const v = (number(t) catch null) orelse break :blk null;
@@ -994,8 +1000,8 @@ fn nextProblem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const chk = try self.check(arena.allocator());
-    self.show_all = true;
-    if (chk.problems.len == 0) return self.setNotice(false, text.no_problems, .{});
+    self.problem_scope = .all_fields;
+    if (chk.problems.len == 0) return self.setNotice(.info, text.no_problems, .{});
     var target = chk.problems[0];
     for (chk.problems) |p| {
         const at = p.at orelse continue;
@@ -1004,7 +1010,7 @@ fn nextProblem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
             break;
         }
     }
-    if (target.at) |at| try self.setFocus(ctx, at) else self.setNoticeText(true, target.msg);
+    if (target.at) |at| try self.setFocus(ctx, at) else self.setNoticeText(.failure, target.msg);
 }
 
 // ---------------------------------------------------------------- suggestions
@@ -1032,7 +1038,7 @@ fn choose(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
         },
         .item_tax_rate => cycle(current, &catalog.vat_rates),
         .buyer_name => return self.chooseCustomer(ctx, current),
-        else => return self.setNotice(false, text.no_choices, .{}),
+        else => return self.setNotice(.info, text.no_choices, .{}),
     };
     if (std.mem.eql(u8, choice, current)) return;
     try setText(f, choice);
@@ -1078,33 +1084,10 @@ fn chooseCustomer(self: *Editor, ctx: *vxfw.EventContext, current: []const u8) A
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const matches = try zigferd.findCustomers(arena.allocator(), self.profile.customers, self.customer_prefix.items);
-    if (matches.len == 0) return self.setNotice(false, text.no_customers, .{});
+    if (matches.len == 0) return self.setNotice(.info, text.no_customers, .{});
     try loadParty(&self.buyer, matches[index % matches.len]);
     self.customer_cycle = .{ .pos = self.focus, .index = index };
     self.markChanged();
-}
-
-/// `+` / `-` in a date field: one day later / earlier. False if the field
-/// holds no date, so the key is typed instead.
-fn stepDate(self: *Editor, delta: i32) Allocator.Error!bool {
-    const kind = fieldAt(self.focus);
-    if (!isDateField(kind)) return false;
-    var arena = std.heap.ArenaAllocator.init(self.gpa);
-    defer arena.deinit();
-    const f = self.field(self.focus);
-    const t = trim(try value(arena.allocator(), f));
-    var buf: [10]u8 = undefined;
-    const next: []const u8 = if (kind == .due_date and t.len > 1 and t[0] == '+') blk: {
-        const days = std.fmt.parseUnsigned(u16, t[1..], 10) catch return false;
-        const n: i32 = @max(0, @as(i32, days) + delta);
-        break :blk try std.fmt.allocPrint(arena.allocator(), "+{d}", .{n});
-    } else blk: {
-        const d = Date.parseInput(t) orelse return false;
-        break :blk self.formatDate(&buf, d.addDays(delta) orelse return true);
-    };
-    try setText(f, next);
-    self.markChanged();
-    return true;
 }
 
 // ---------------------------------------------------------------- items
@@ -1118,7 +1101,7 @@ pub fn insertItem(self: *Editor, at: usize) Allocator.Error!*ItemRow {
     };
     errdefer self.spare.append(self.gpa, r) catch {};
     for (&r.fields) |*f| f.clearRetainingCapacity();
-    r.visited = @splat(false);
+    r.visits = @splat(.untouched);
     try self.items.insert(self.gpa, at, r);
     return r;
 }
@@ -1151,7 +1134,7 @@ fn deleteItem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
     if (self.undo) |u| try self.spare.append(self.gpa, u.row);
     self.undo = .{ .row = self.items.orderedRemove(at), .at = at };
     self.markChanged();
-    self.setNotice(false, text.deleted_item, .{at + 1});
+    self.setNotice(.info, text.deleted_item, .{at + 1});
     // The focused row is gone: do not tidy whatever moved into its place.
     self.focus = .{ .row = @min(self.focus.row, self.rowCount() - 1), .col = self.focus.col };
     if (self.focus.row < items_row) self.focus.col = 0;
@@ -1279,7 +1262,7 @@ test "typing a complete invoice makes it valid" {
     const chk = try h.editor.check(a);
     try std.testing.expectEqual(@as(zigferd.Cents, 119595), chk.invoice.?.totals.grand_total);
     try std.testing.expectEqualStrings("Müller GmbH", chk.invoice.?.seller.name);
-    try std.testing.expect(h.editor.dirty);
+    try std.testing.expectEqual(DraftState.unsaved_changes, h.editor.draft_state);
     // Leaving a field tidies it.
     try std.testing.expectEqualStrings("2024-06-01", try h.fieldText(a, .{ .row = @backingInt(H.issue_date) }));
     try std.testing.expectEqualStrings("HUR", try h.fieldText(a, .{ .row = items_row, .col = @backingInt(I.unit) }));
@@ -1295,21 +1278,24 @@ test "problems of untouched fields stay hidden until saving" {
 
     var chk = try h.editor.check(a);
     try std.testing.expect(chk.problems.len >= 6);
-    for (chk.problems) |p| try std.testing.expect(!h.editor.isShown(p));
+    for (chk.problems) |p| try std.testing.expectEqual(Visibility.hidden, h.editor.visibility(p));
 
     // Leaving the empty invoice number shows its problem, only that one.
     try h.press(enter);
     chk = try h.editor.check(a);
     var shown: usize = 0;
-    for (chk.problems) |p| shown += @intFromBool(h.editor.isShown(p));
+    for (chk.problems) |p| shown += switch (h.editor.visibility(p)) {
+        .shown => 1,
+        .hidden => 0,
+    };
     try std.testing.expectEqual(@as(usize, 1), shown);
     try std.testing.expect(h.editor.shownProblemAt(chk, .{ .row = @backingInt(H.number) }) != null);
 
     try h.press(ctrl('p'));
     try std.testing.expect(h.editor.prompt == null);
     try std.testing.expectEqual(Pos{ .row = @backingInt(H.number) }, h.editor.focus);
-    try std.testing.expect(h.editor.notice.is_error);
-    for (chk.problems) |p| try std.testing.expect(h.editor.isShown(p));
+    try std.testing.expectEqual(NoticeKind.failure, h.editor.notice.kind);
+    for (chk.problems) |p| try std.testing.expectEqual(Visibility.shown, h.editor.visibility(p));
 }
 
 test "every problem points at its field" {
@@ -1468,7 +1454,7 @@ test "a new invoice starts from the profile" {
     try std.testing.expectEqualStrings("EUR", try h.fieldText(a, .{ .row = @backingInt(H.currency) }));
     try std.testing.expectEqualStrings("Muster GmbH", try h.fieldText(a, .{ .row = seller_row }));
     try std.testing.expectEqualStrings("AT", try h.fieldText(a, .{ .row = buyer_row + @backingInt(P.country) }));
-    try std.testing.expect(!h.editor.dirty);
+    try std.testing.expectEqual(DraftState.saved, h.editor.draft_state);
 }
 
 test "the save prompt proposes a path from the invoice number" {
@@ -1524,7 +1510,8 @@ test "a paste marker split after ESC goes into the prompt" {
             try (if (h.editor.prompt != null) &h.editor.prompt_field else h.editor.field(h.editor.focus)).handleEvent(&h.ctx, .{ .key_press = key });
         }
     }
-    try std.testing.expect(!h.editor.pasting and h.editor.esc == null);
+    try std.testing.expectEqual(Paste.none, h.editor.paste);
+    try std.testing.expect(h.editor.esc == null);
     try std.testing.expectEqual(PromptKind.open, h.editor.prompt.?);
     try std.testing.expectEqualStrings("RE-1.json", try value(arena.allocator(), &h.editor.prompt_field));
 
@@ -1584,7 +1571,7 @@ test "a new invoice asks before discarding changes" {
     try h.press(alt('n'));
     try h.press(char('y'));
     try std.testing.expectEqualStrings("", try h.fieldText(arena.allocator(), .{ .row = 0 }));
-    try std.testing.expect(!h.editor.dirty);
+    try std.testing.expectEqual(DraftState.saved, h.editor.draft_state);
 }
 
 test {
