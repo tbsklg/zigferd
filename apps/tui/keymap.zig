@@ -1,24 +1,19 @@
 const std = @import("std");
 const vaxis = @import("vaxis");
 const layout = @import("layout.zig");
+const item_ops = @import("items.zig");
 const Key = vaxis.Key;
 
 pub const Section = enum { invoice, seller, buyer, items };
 
-pub const Direction = enum { up, down };
-
 pub const Command = union(enum) {
     help,
     move: layout.Move,
-    move_item: Direction,
+    item: item_ops.Op,
     jump_to: Section,
     next_problem,
     suggest,
     step_date: i32,
-    add_item,
-    delete_item,
-    undo_delete,
-    duplicate_item,
     save_draft,
     save_pdf,
     open_draft,
@@ -40,8 +35,8 @@ const bindings = [_]Binding{
     .{ .chord = .{ .codepoint = Key.tab }, .command = .{ .move = .next } },
     .{ .chord = .{ .codepoint = Key.enter }, .command = .{ .move = .next } },
     .{ .chord = .{ .codepoint = Key.tab, .mods = shift }, .command = .{ .move = .prev } },
-    .{ .chord = .{ .codepoint = Key.up, .mods = alt }, .command = .{ .move_item = .up } },
-    .{ .chord = .{ .codepoint = Key.down, .mods = alt }, .command = .{ .move_item = .down } },
+    .{ .chord = .{ .codepoint = Key.up, .mods = alt }, .command = .{ .item = .move_up } },
+    .{ .chord = .{ .codepoint = Key.down, .mods = alt }, .command = .{ .item = .move_down } },
     .{ .chord = .{ .codepoint = Key.up }, .command = .{ .move = .up } },
     .{ .chord = .{ .codepoint = Key.down }, .command = .{ .move = .down } },
     .{ .chord = .{ .codepoint = Key.page_up }, .command = .{ .move = .page_up } },
@@ -53,10 +48,10 @@ const bindings = [_]Binding{
     .{ .chord = .{ .codepoint = Key.f8 }, .command = .next_problem },
     .{ .chord = .{ .codepoint = Key.space, .mods = ctrl }, .command = .suggest },
     .{ .chord = .{ .codepoint = '@', .mods = ctrl }, .command = .suggest },
-    .{ .chord = .{ .codepoint = 'n', .mods = ctrl }, .command = .add_item },
-    .{ .chord = .{ .codepoint = 'd', .mods = ctrl }, .command = .delete_item },
-    .{ .chord = .{ .codepoint = 'z', .mods = ctrl }, .command = .undo_delete },
-    .{ .chord = .{ .codepoint = 'c', .mods = alt }, .command = .duplicate_item },
+    .{ .chord = .{ .codepoint = 'n', .mods = ctrl }, .command = .{ .item = .add } },
+    .{ .chord = .{ .codepoint = 'd', .mods = ctrl }, .command = .{ .item = .delete } },
+    .{ .chord = .{ .codepoint = 'z', .mods = ctrl }, .command = .{ .item = .undo_delete } },
+    .{ .chord = .{ .codepoint = 'c', .mods = alt }, .command = .{ .item = .duplicate } },
     .{ .chord = .{ .codepoint = 's', .mods = ctrl }, .command = .save_draft },
     .{ .chord = .{ .codepoint = 'p', .mods = ctrl }, .command = .save_pdf },
     .{ .chord = .{ .codepoint = 'o', .mods = ctrl }, .command = .open_draft },
@@ -111,13 +106,13 @@ test "keys map to form commands" {
         .{ press(Key.enter, .{}), .{ .move = .next } },
         .{ press(Key.tab, shift), .{ .move = .prev } },
         .{ press(Key.up, .{}), .{ .move = .up } },
-        .{ press(Key.up, alt), .{ .move_item = .up } },
+        .{ press(Key.up, alt), .{ .item = .move_up } },
         .{ press('3', alt), .{ .jump_to = .buyer } },
         .{ press('@', ctrl), .suggest },
         .{ press(Key.space, ctrl), .suggest },
         .{ press('q', ctrl), .quit },
         .{ press('c', ctrl), .quit },
-        .{ press('c', alt), .duplicate_item },
+        .{ press('c', alt), .{ .item = .duplicate } },
         .{ typed('+'), .{ .step_date = 1 } },
         .{ typed('-'), .{ .step_date = -1 } },
         .{ typed('a'), null },

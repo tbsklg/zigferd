@@ -10,50 +10,95 @@ pub const PeriodRow = enum { hidden, shown };
 
 pub const Line = enum { table_row, period_row };
 
-pub const Form = struct {
+pub const ItemCell = struct { index: usize, column: usize };
+
+pub const Place = union(enum) {
+    header: usize,
+    seller: usize,
+    buyer: usize,
+    item: ItemCell,
+};
+
+pub const Sections = struct {
     seller_row: usize,
     buyer_row: usize,
     items_row: usize,
+
+    pub fn place(s: Sections, pos: Pos) Place {
+        if (pos.row < s.seller_row) return .{ .header = pos.row };
+        if (pos.row < s.buyer_row) return .{ .seller = pos.row - s.seller_row };
+        if (pos.row < s.items_row) return .{ .buyer = pos.row - s.buyer_row };
+        return .{ .item = .{ .index = pos.row - s.items_row, .column = pos.col } };
+    }
+
+    pub fn posOf(s: Sections, p: Place) Pos {
+        return switch (p) {
+            .header => |i| .{ .row = i },
+            .seller => |i| .{ .row = s.seller_row + i },
+            .buyer => |i| .{ .row = s.buyer_row + i },
+            .item => |c| .{ .row = s.items_row + c.index, .col = c.column },
+        };
+    }
+};
+
+pub const Form = struct {
+    sections: Sections,
     table_cols: usize,
     item_cols: usize,
     items: []const Item,
 
     pub fn rowCount(f: Form) usize {
-        return f.items_row + f.items.len;
+        return f.sections.items_row + f.items.len;
     }
 
     fn colCount(f: Form, row: usize) usize {
-        return if (row >= f.items_row) f.item_cols else 1;
+        return switch (f.sections.place(.{ .row = row })) {
+            .item => f.item_cols,
+            .header, .seller, .buyer => 1,
+        };
     }
 
     pub fn lineFor(f: Form, pos: Pos) Line {
-        if (pos.row >= f.items_row and pos.col >= f.table_cols) return .period_row;
-        return .table_row;
+        return switch (f.sections.place(pos)) {
+            .item => |c| if (c.column >= f.table_cols) .period_row else .table_row,
+            .header, .seller, .buyer => .table_row,
+        };
     }
 
     pub fn periodRow(f: Form, focus: Pos, item_row: usize) PeriodRow {
         if (focus.row == item_row) return .shown;
-        return switch (f.items[item_row - f.items_row].period) {
+        return switch (f.items[item_row - f.sections.items_row].period) {
             .entered => .shown,
             .empty => .hidden,
         };
     }
 
     pub fn lineOf(f: Form, focus: Pos, pos: Pos) u32 {
-        const sections_before: usize = if (pos.row < f.seller_row) 0 else if (pos.row < f.buyer_row) 1 else if (pos.row < f.items_row) 2 else 3;
-        const column_header: usize = if (pos.row >= f.items_row) 1 else 0;
-        var period_rows_before: usize = 0;
-        if (pos.row >= f.items_row) {
-            for (f.items_row..pos.row) |row| period_rows_before += switch (f.periodRow(focus, row)) {
-                .shown => 1,
-                .hidden => 0,
-            };
-        }
+        const place = f.sections.place(pos);
+        const headings_before: usize = switch (place) {
+            .header => 0,
+            .seller => 1,
+            .buyer => 2,
+            .item => 3,
+        };
+        const item_lines_before: usize = switch (place) {
+            .item => 1 + f.periodRowsBefore(focus, pos.row),
+            .header, .seller, .buyer => 0,
+        };
         const own_period_row: usize = switch (f.lineFor(pos)) {
             .period_row => 1,
             .table_row => 0,
         };
-        return @intCast(pos.row + 1 + 2 * sections_before + column_header + period_rows_before + own_period_row);
+        return @intCast(pos.row + 1 + 2 * headings_before + item_lines_before + own_period_row);
+    }
+
+    fn periodRowsBefore(f: Form, focus: Pos, row: usize) usize {
+        var n: usize = 0;
+        for (f.sections.items_row..row) |r| n += switch (f.periodRow(focus, r)) {
+            .shown => 1,
+            .hidden => 0,
+        };
+        return n;
     }
 
     pub fn transition(f: Form, pos: Pos, move: Move) Pos {
@@ -82,21 +127,41 @@ pub const Form = struct {
     fn moveRows(f: Form, pos: Pos, delta: isize) Pos {
         const last: isize = @intCast(f.rowCount() - 1);
         const row: usize = @intCast(std.math.clamp(@as(isize, @intCast(pos.row)) + delta, 0, last));
-        const col = if (row >= f.items_row and pos.row >= f.items_row) pos.col else 0;
-        return .{ .row = row, .col = col };
+        const target: Pos = .{ .row = row };
+        return switch (f.sections.place(pos)) {
+            .item => switch (f.sections.place(target)) {
+                .item => .{ .row = row, .col = pos.col },
+                .header, .seller, .buyer => target,
+            },
+            .header, .seller, .buyer => target,
+        };
     }
 };
 
 const test_items = [_]Item{ .{ .period = .empty }, .{ .period = .entered }, .{ .period = .empty } };
 
+const test_sections: Sections = .{ .seller_row = 2, .buyer_row = 4, .items_row = 6 };
+
 const test_form: Form = .{
-    .seller_row = 2,
-    .buyer_row = 4,
-    .items_row = 6,
+    .sections = test_sections,
     .table_cols = 5,
     .item_cols = 7,
     .items = &test_items,
 };
+
+test "a position names its section and index, and back" {
+    const s = test_sections;
+    const cases = [_]struct { Pos, Place }{
+        .{ .{ .row = 1 }, .{ .header = 1 } },
+        .{ .{ .row = 2 }, .{ .seller = 0 } },
+        .{ .{ .row = 5 }, .{ .buyer = 1 } },
+        .{ .{ .row = 7, .col = 3 }, .{ .item = .{ .index = 1, .column = 3 } } },
+    };
+    for (cases) |c| {
+        try std.testing.expectEqual(c[1], s.place(c[0]));
+        try std.testing.expectEqual(c[0], s.posOf(c[1]));
+    }
+}
 
 test "tab walks every column of an item, including its period, then the next row" {
     const f = test_form;

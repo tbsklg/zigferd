@@ -52,12 +52,14 @@ pub fn draw(e: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     }
 
     const bars: vaxis.Style = .{ .reverse = true };
-    const body = if (e.help == .open)
-        try help(e, a)
-    else if (e.prompt == .open)
-        try draftList(e, a, max.height - 4)
-    else
-        e.list.widget();
+    const form_body = e.list.widget();
+    const body = switch (e.help) {
+        .open => try help(e, a),
+        .closed => if (e.pathPrompt()) |kind| switch (kind) {
+            .open => try draftList(e, a, max.height - 4),
+            .save_pdf, .save_json => form_body,
+        } else form_body,
+    };
     const rows = [_]struct { widget: vxfw.Widget, row: u16, height: u16 }{
         .{ .widget = try label(a, title.items, bars), .row = 0, .height = 1 },
         .{ .widget = body, .row = 1, .height = max.height - 4 },
@@ -287,16 +289,20 @@ fn totals(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
 
 fn status(e: *Editor, a: Allocator, chk: Check) Allocator.Error!vxfw.Widget {
     const lang = e.lang;
-    if (e.prompt) |kind| {
+    if (e.prompt) |p| {
         const bold: vaxis.Style = .{ .bold = true };
-        const prompt_label = switch (kind) {
-            .save_pdf => text.prompt_save_pdf,
-            .save_json => text.prompt_save_json,
-            .open => text.prompt_open,
-            .quit => return label(a, text.prompt_quit.in(lang), bold),
-            .discard => return label(a, text.prompt_discard.in(lang), bold),
-            .restore => return label(a, text.prompt_restore.in(lang), bold),
-            .overwrite => return label(a, try text.print(a, lang, text.prompt_overwrite, .{e.notice.buf[0..e.notice.len]}), bold),
+        const prompt_label = switch (p) {
+            .question => |q| return label(a, switch (q) {
+                .quit => text.prompt_quit.in(lang),
+                .discard => text.prompt_discard.in(lang),
+                .restore => text.prompt_restore.in(lang),
+                .overwrite => try text.print(a, lang, text.prompt_overwrite, .{e.notice.buf[0..e.notice.len]}),
+            }, bold),
+            .path => |kind| switch (kind) {
+                .save_pdf => text.prompt_save_pdf,
+                .save_json => text.prompt_save_json,
+                .open => text.prompt_open,
+            },
         };
         e.prompt_field.style = .{ .bg = color.focus_bg };
         return flexRow(a, &.{
@@ -341,7 +347,10 @@ fn keyBar(e: *Editor, a: Allocator, width: u16) Allocator.Error![]const u8 {
         .invoice_number, .currency, .seller_country, .buyer_country, .note, .buyer_name, .item_unit, .item_tax_rate => try entries.append(a, text.bar_choose),
         else => {},
     }
-    if (e.focus.row >= Editor.items_row) try entries.appendSlice(a, &.{ text.bar_add, text.bar_delete });
+    switch (Editor.sections.place(e.focus)) {
+        .item => try entries.appendSlice(a, &.{ text.bar_add, text.bar_delete }),
+        .header, .seller, .buyer => {},
+    }
     try entries.appendSlice(a, &.{ text.bar_next, text.bar_open });
 
     var out: std.ArrayList(u8) = .empty;

@@ -127,7 +127,7 @@ pub fn setRecoveryPath(e: *Editor, io: Io, path: []const u8, earlier: EarlierRec
         .offer_restore => {},
     }
     e.dir.access(io, path, .{}) catch return;
-    e.prompt = .restore;
+    e.prompt = .{ .question = .restore };
 }
 
 pub fn autosave(e: *Editor, io: Io) void {
@@ -304,7 +304,7 @@ test "the PDF is saved with its draft, asking before overwriting" {
     try h.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "RE_1_2.json", .data = "keep" });
     try h.press(ctrl('s'));
     try h.press(enter);
-    try std.testing.expectEqual(Editor.PromptKind.overwrite, h.editor.prompt.?);
+    try std.testing.expectEqual(Editor.Prompt{ .question = .{ .overwrite = .json } }, h.editor.prompt.?);
     try h.typeText("n");
     try std.testing.expectEqualStrings("keep", try h.read(a, "RE_1_2.json"));
     try h.press(ctrl('s'));
@@ -411,7 +411,7 @@ test "unsaved changes are autosaved and offered on the next start" {
     defer h.deinit();
     h.editor.dir = tmp.dir;
     try setRecoveryPath(h.editor, std.testing.io, "state/recovery.json", .offer_restore);
-    try std.testing.expectEqual(Editor.PromptKind.restore, h.editor.prompt.?);
+    try std.testing.expectEqual(Editor.Prompt{ .question = .restore }, h.editor.prompt.?);
     try h.typeText("y");
     try std.testing.expectEqualStrings("RE-9", try Editor.value(a, &h.editor.header[0]));
     try std.testing.expectEqual(Editor.DraftState.unsaved_changes, h.editor.draft_state);

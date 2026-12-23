@@ -1,0 +1,199 @@
+const std = @import("std");
+const zigferd = @import("zigferd");
+const catalog = zigferd.catalog;
+const Draft = zigferd.Draft;
+const DraftParty = zigferd.DraftParty;
+const DraftItem = zigferd.DraftItem;
+const Lang = zigferd.Lang;
+
+pub const H = enum { number, issue_date, due_date, currency, buyer_reference, order_reference, contract_reference, period_start, period_end, note };
+pub const P = enum { name, street, zip, city, country, vat_id, email };
+pub const I = enum { description, quantity, unit, unit_price, tax_rate, period_start, period_end };
+
+pub fn headerField(h: H) catalog.Field {
+    return switch (h) {
+        .number => .invoice_number,
+        .issue_date => .issue_date,
+        .due_date => .due_date,
+        .currency => .currency,
+        .buyer_reference => .buyer_reference,
+        .order_reference => .order_reference,
+        .contract_reference => .contract_reference,
+        .period_start => .period_start,
+        .period_end => .period_end,
+        .note => .note,
+    };
+}
+
+pub const Role = enum { seller, buyer };
+
+pub fn partyField(role: Role, f: P) catalog.Field {
+    return switch (role) {
+        .seller => switch (f) {
+            .name => .seller_name,
+            .street => .seller_street,
+            .zip => .seller_zip,
+            .city => .seller_city,
+            .country => .seller_country,
+            .vat_id => .seller_vat_id,
+            .email => .seller_email,
+        },
+        .buyer => switch (f) {
+            .name => .buyer_name,
+            .street => .buyer_street,
+            .zip => .buyer_zip,
+            .city => .buyer_city,
+            .country => .buyer_country,
+            .vat_id => .buyer_vat_id,
+            .email => .buyer_email,
+        },
+    };
+}
+
+pub fn itemField(c: I) catalog.Field {
+    return switch (c) {
+        .description => .item_description,
+        .quantity => .item_quantity,
+        .unit => .item_unit,
+        .unit_price => .item_unit_price,
+        .tax_rate => .item_tax_rate,
+        .period_start => .item_period_start,
+        .period_end => .item_period_end,
+    };
+}
+
+pub fn fieldsOf(comptime E: type, comptime toField: fn (E) catalog.Field) [std.enums.values(E).len]catalog.Field {
+    var out: [std.enums.values(E).len]catalog.Field = undefined;
+    for (std.enums.values(E), &out) |e, *f| f.* = toField(e);
+    return out;
+}
+
+pub fn headerSlot(d: *Draft, h: H) *[]const u8 {
+    return switch (h) {
+        .number => &d.invoiceNumber,
+        .issue_date => &d.issueDate,
+        .due_date => &d.dueDate,
+        .currency => &d.currency,
+        .buyer_reference => &d.buyerReference,
+        .order_reference => &d.orderReference,
+        .contract_reference => &d.contractReference,
+        .period_start => &d.billingPeriodStart,
+        .period_end => &d.billingPeriodEnd,
+        .note => &d.note,
+    };
+}
+
+pub fn partySlot(p: *DraftParty, f: P) *[]const u8 {
+    return switch (f) {
+        .name => &p.name,
+        .street => &p.street,
+        .zip => &p.zip,
+        .city => &p.city,
+        .country => &p.country,
+        .vat_id => &p.vatId,
+        .email => &p.email,
+    };
+}
+
+pub const NumberKind = enum { count, amount };
+
+pub const ItemSlot = union(enum) {
+    text: *[]const u8,
+    number: struct { value: *?f64, kind: NumberKind },
+};
+
+pub fn itemSlot(item: *DraftItem, c: I) ItemSlot {
+    return switch (c) {
+        .description => .{ .text = &item.description },
+        .unit => .{ .text = &item.unit },
+        .period_start => .{ .text = &item.periodStart },
+        .period_end => .{ .text = &item.periodEnd },
+        .quantity => .{ .number = .{ .value = &item.quantity, .kind = .count } },
+        .tax_rate => .{ .number = .{ .value = &item.taxRate, .kind = .count } },
+        .unit_price => .{ .number = .{ .value = &item.unitPrice, .kind = .amount } },
+    };
+}
+
+pub fn numberStyle(kind: NumberKind, lang: Lang) catalog.NumberStyle {
+    const decimal_comma = switch (lang) {
+        .de => true,
+        .en => false,
+    };
+    return switch (kind) {
+        .count => .{ .decimal_comma = decimal_comma, .min_decimals = 0 },
+        .amount => .{ .decimal_comma = decimal_comma, .min_decimals = 2 },
+    };
+}
+
+pub fn itemText(buf: *[32]u8, item: DraftItem, c: I, lang: Lang) []const u8 {
+    var copy = item;
+    return switch (itemSlot(&copy, c)) {
+        .text => |t| t.*,
+        .number => |n| formatNumber(buf, n.value.*, numberStyle(n.kind, lang)),
+    };
+}
+
+fn formatNumber(buf: *[32]u8, v: ?f64, style: catalog.NumberStyle) []const u8 {
+    const hundredths = catalog.toHundredths(v orelse return "") orelse return "";
+    return catalog.formatHundredths(buf, hundredths, style);
+}
+
+pub fn setItemText(item: *DraftItem, c: I, text: []const u8) error{NotANumber}!void {
+    switch (itemSlot(item, c)) {
+        .text => |t| t.* = text,
+        .number => |n| n.value.* = try parseNumber(text),
+    }
+}
+
+pub fn parseNumber(s: []const u8) error{NotANumber}!?f64 {
+    const t = std.mem.trim(u8, s, " \t");
+    if (t.len == 0) return null;
+    var buf: [64]u8 = undefined;
+    if (t.len > buf.len) return error.NotANumber;
+    for (t, buf[0..t.len]) |c, *o| o.* = if (c == ',') '.' else c;
+    const v = std.fmt.parseFloat(f64, buf[0..t.len]) catch return error.NotANumber;
+    if (!std.math.isFinite(v)) return error.NotANumber;
+    return v;
+}
+
+test "header, party and item texts round-trip through the slots" {
+    var d: Draft = .{
+        .invoiceNumber = "RE-1",
+        .orderReference = "PO-4711",
+        .contractReference = "V-12",
+        .billingPeriodStart = "01.03.2026",
+        .billingPeriodEnd = "31.03.2026",
+        .note = "n",
+        .seller = .{ .name = "S", .vatId = "DE1" },
+    };
+    var copy: Draft = .{};
+    for (std.enums.values(H)) |h| headerSlot(&copy, h).* = headerSlot(&d, h).*;
+    for (std.enums.values(P)) |f| partySlot(&copy.seller, f).* = partySlot(&d.seller, f).*;
+    try std.testing.expectEqualDeep(d, copy);
+
+    const item: DraftItem = .{ .description = "Hosting", .quantity = 1.5, .unit = "MON", .unitPrice = 100.5, .taxRate = 19, .periodStart = "1.1.2026" };
+    for ([_]Lang{ .de, .en }) |lang| {
+        var back: DraftItem = .{};
+        for (std.enums.values(I)) |c| {
+            var buf: [32]u8 = undefined;
+            try setItemText(&back, c, itemText(&buf, item, c, lang));
+        }
+        try std.testing.expectEqualDeep(item, back);
+    }
+}
+
+test "numbers are shown in the form's language" {
+    var buf: [32]u8 = undefined;
+    const item: DraftItem = .{ .quantity = 1.5, .unitPrice = 100.5, .taxRate = 19 };
+    try std.testing.expectEqualStrings("100,50", itemText(&buf, item, .unit_price, .de));
+    try std.testing.expectEqualStrings("1.5", itemText(&buf, item, .quantity, .en));
+    try std.testing.expectEqualStrings("19", itemText(&buf, item, .tax_rate, .de));
+    try std.testing.expectEqualStrings("", itemText(&buf, .{}, .quantity, .de));
+}
+
+test "a number field accepts a decimal comma and rejects text" {
+    try std.testing.expectEqual(@as(?f64, 100.5), try parseNumber(" 100,5 "));
+    try std.testing.expectEqual(@as(?f64, null), try parseNumber(""));
+    try std.testing.expectError(error.NotANumber, parseNumber("zehn"));
+    try std.testing.expectError(error.NotANumber, parseNumber("inf"));
+}

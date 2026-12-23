@@ -88,4 +88,7 @@ test {
     _ = @import("layout.zig");
     _ = @import("date_step.zig");
     _ = @import("keymap.zig");
+    _ = @import("items.zig");
+    _ = @import("form_text.zig");
+    _ = @import("prompt.zig");
 }
