@@ -91,4 +91,5 @@ test {
     _ = @import("items.zig");
     _ = @import("form_text.zig");
     _ = @import("prompt.zig");
+    _ = @import("suggest.zig");
 }

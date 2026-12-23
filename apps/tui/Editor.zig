@@ -18,6 +18,7 @@ const keymap = @import("keymap.zig");
 const item_ops = @import("items.zig");
 const form_text = @import("form_text.zig");
 const prompts = @import("prompt.zig");
+const suggest = @import("suggest.zig");
 const Allocator = std.mem.Allocator;
 const Key = vaxis.Key;
 const TextField = vxfw.TextField;
@@ -74,7 +75,7 @@ esc: ?struct { len: u3 = 0, buf: [5]u8 = undefined } = null,
 esc_timer: EscTimer = .{},
 /// Ctrl-Space on the buyer name steps through the customers matching what
 /// was typed before the first press.
-customer_cycle: ?struct { pos: Pos, index: usize } = null,
+customer_cycle: ?suggest.CustomerCycle = null,
 customer_prefix: std.ArrayList(u8) = .empty,
 
 pub const ItemRow = struct {
@@ -635,7 +636,7 @@ pub fn captureKey(self: *Editor, ctx: *vxfw.EventContext, key: Key) anyerror!voi
         .item => |op| try self.editItems(ctx, op),
         .jump_to => |s| try self.setFocus(ctx, .{ .row = @min(section_rows[@backingInt(s)], self.rowCount() - 1) }),
         .next_problem => try self.nextProblem(ctx),
-        .suggest => try self.choose(ctx),
+        .suggest => try self.choose(),
         .step_date => |days| {
             var arena = std.heap.ArenaAllocator.init(self.gpa);
             defer arena.deinit();
@@ -960,78 +961,46 @@ fn nextProblem(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
 
 // ---------------------------------------------------------------- suggestions
 
-/// Ctrl-Space: put the next suggestion for the focused field into it.
-fn choose(self: *Editor, ctx: *vxfw.EventContext) Allocator.Error!void {
+fn choose(self: *Editor) Allocator.Error!void {
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const a = arena.allocator();
-    const pos = self.focus;
-    const f = self.field(pos);
+    const f = self.field(self.focus);
     const current = trim(try value(a, f));
-    var buf: [10]u8 = undefined;
-    const choice: []const u8 = switch (fieldAt(pos)) {
-        .invoice_number => try zigferd.nextInvoiceNumber(a, self.profile.lastInvoiceNumber, if (self.today) |d| d.year else 2000),
-        .issue_date => self.formatDate(&buf, self.today orelse return),
-        .due_date => cycle(current, &.{ "+14", "+30", "+7", "" }),
-        .currency => "EUR",
-        .seller_country, .buyer_country => "DE",
-        .note => cycle(current, try self.paymentTexts(a)),
-        .item_unit => blk: {
-            var codes: [catalog.units.len][]const u8 = undefined;
-            for (catalog.units, &codes) |u, *c| c.* = u.code;
-            break :blk cycle(current, &codes);
+    const context: suggest.Context = .{
+        .lang = self.lang,
+        .today = self.today,
+        .last_invoice_number = self.profile.lastInvoiceNumber,
+        .issue_date = try value(a, &self.header[@backingInt(H.issue_date)]),
+        .due_date = try value(a, &self.header[@backingInt(H.due_date)]),
+    };
+    switch (try suggest.suggest(a, fieldAt(self.focus), current, context)) {
+        .text => |choice| {
+            if (std.mem.eql(u8, choice, current)) return;
+            try setText(f, choice);
+            self.markChanged();
         },
-        .item_tax_rate => cycle(current, &catalog.vat_rates),
-        .buyer_name => return self.chooseCustomer(ctx, current),
-        else => return self.setNotice(.info, text.no_choices, .{}),
-    };
-    if (std.mem.eql(u8, choice, current)) return;
-    try setText(f, choice);
-    self.markChanged();
+        .customer => try self.chooseCustomer(current),
+        .today_unknown => {},
+        .no_choices => self.setNotice(.info, text.no_choices, .{}),
+    }
 }
 
-/// The entry after `current` in `choices`, or the first.
-fn cycle(current: []const u8, choices: []const []const u8) []const u8 {
-    for (choices, 0..) |c, i| {
-        if (std.ascii.eqlIgnoreCase(c, current)) return choices[(i + 1) % choices.len];
-    }
-    return choices[0];
-}
-
-/// Payment terms for the note, from the due date.
-fn paymentTexts(self: *Editor, a: Allocator) Allocator.Error![]const []const u8 {
-    const issue = try value(a, &self.header[@backingInt(H.issue_date)]);
-    const due = trim(try value(a, &self.header[@backingInt(H.due_date)]));
-    var out: std.ArrayList([]const u8) = .empty;
-    if (due.len > 1 and due[0] == '+') {
-        if (std.fmt.parseUnsigned(u16, due[1..], 10)) |days| {
-            try out.append(a, try text.print(a, self.lang, text.payment_within, .{days}));
-        } else |_| {}
-    }
-    if (zigferd.resolveDueDate(issue, due)) |d| {
-        var buf: [10]u8 = undefined;
-        try out.append(a, try text.print(a, self.lang, text.payment_until, .{self.formatDate(&buf, d)}));
-    }
-    for ([_]u16{ 14, 30 }) |days| try out.append(a, try text.print(a, self.lang, text.payment_within, .{days}));
-    return out.items;
-}
-
-fn chooseCustomer(self: *Editor, ctx: *vxfw.EventContext, current: []const u8) Allocator.Error!void {
-    _ = ctx;
-    var index: usize = 0;
-    if (self.customer_cycle) |c| if (std.meta.eql(c.pos, self.focus)) {
-        index = c.index + 1;
-    };
-    if (index == 0) {
-        self.customer_prefix.clearRetainingCapacity();
-        try self.customer_prefix.appendSlice(self.gpa, current);
+fn chooseCustomer(self: *Editor, current: []const u8) Allocator.Error!void {
+    const step = suggest.customerStep(self.customer_cycle, self.focus);
+    switch (step.prefix) {
+        .take_current => {
+            self.customer_prefix.clearRetainingCapacity();
+            try self.customer_prefix.appendSlice(self.gpa, current);
+        },
+        .keep => {},
     }
     var arena = std.heap.ArenaAllocator.init(self.gpa);
     defer arena.deinit();
     const matches = try zigferd.findCustomers(arena.allocator(), self.profile.customers, self.customer_prefix.items);
     if (matches.len == 0) return self.setNotice(.info, text.no_customers, .{});
-    try loadParty(&self.buyer, matches[index % matches.len]);
-    self.customer_cycle = .{ .pos = self.focus, .index = index };
+    try loadParty(&self.buyer, matches[step.index % matches.len]);
+    self.customer_cycle = .{ .pos = self.focus, .index = step.index };
     self.markChanged();
 }
 
