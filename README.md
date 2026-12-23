@@ -10,7 +10,8 @@ zigferd creates them in the **ZUGFeRD / Factur-X** format (BASIC profile).
 You enter the invoice in a web form, a terminal UI or as JSON, and get one
 PDF that is both human-readable and machine-readable, with `factur-x.xml`
 embedded. The website runs entirely in the browser via WebAssembly, so your
-invoice data never leaves your machine.
+invoice data never leaves your machine. Try it at
+**https://tbsklg.github.io/zigferd/** (the current `main`).
 
 ## Quick start
 

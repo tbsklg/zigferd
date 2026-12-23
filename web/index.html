@@ -25,7 +25,12 @@
   th { text-align:left; font-size:11px; color:var(--muted); font-weight:600; padding:4px; }
   td { padding:3px 4px; }
   td input { padding:5px 6px; }
-  .items td:nth-child(1){ width:30%; }
+  .items td:nth-child(1){ width:40%; }
+  .items .period td { padding-top:0; padding-bottom:8px; font-size:12px; color:var(--muted); }
+  .items .period input { width:auto; margin:0 6px; }
+  .items .period .add { border:none; background:none; padding:0; color:var(--muted); font-size:12px; }
+  .items .period .add:hover { color:var(--accent-d); }
+  .items .period .dates[hidden], .items .period .add[hidden] { display:none; }
   button { font:inherit; cursor:pointer; border-radius:5px; border:1px solid var(--border); background:#fff; padding:7px 12px; }
   button.primary { background:var(--accent); border-color:var(--accent-d); color:#fff; font-weight:600; }
   button.primary:hover { background:var(--accent-d); }
@@ -59,11 +64,11 @@
         <label><span>Currency</span><input name="currency" value="EUR"></label>
         <label><span>Issue date *</span><input type="date" name="issueDate" value="2024-06-01" required></label>
         <label><span>Due date</span><input type="date" name="dueDate" value="2024-06-30"></label>
+        <label><span>Period from</span><input type="date" name="billingPeriodStart" value=""></label>
+        <label><span>Period to</span><input type="date" name="billingPeriodEnd" value=""></label>
         <label><span>Buyer reference</span><input name="buyerReference" value="PO-42"></label>
         <label><span>Order number</span><input name="orderReference" value=""></label>
         <label><span>Contract number</span><input name="contractReference" value=""></label>
-        <label><span>Period from</span><input type="date" name="billingPeriodStart" value=""></label>
-        <label><span>Period to</span><input type="date" name="billingPeriodEnd" value=""></label>
       </div>
       <label><span>Note</span><textarea name="note">Zahlbar innerhalb von 30 Tagen ohne Abzug.</textarea></label>
     </div>
@@ -103,9 +108,8 @@
       <p class="hint">Unit: UN/ECE Rec 20 code (C62 = piece, HUR = hour, DAY = day, KGM = kg, MTR = metre).</p>
       <table class="items">
         <thead>
-          <tr><th>Description</th><th>Qty</th><th>Unit</th><th>Unit price</th><th>VAT %</th><th>Period from</th><th>Period to</th><th></th></tr>
+          <tr><th>Description</th><th>Qty</th><th>Unit</th><th>Unit price</th><th>VAT %</th><th></th></tr>
         </thead>
-        <tbody id="items"></tbody>
       </table>
       <div class="rowbtns"><button type="button" class="sm" id="addItem">+ Add line</button></div>
 
@@ -174,20 +178,35 @@ function callZigferd(fn, jsonStr) {
 function cstr(p) { const m = u8(); let e = p; while (m[e]) e++; return new TextDecoder().decode(m.slice(p, e)); }
 
 // ---------------- Line items ----------------
-const itemsBody = document.getElementById("items");
+const itemsTable = document.querySelector("table.items");
 function addItem(d = "", q = "", u = "C62", p = "", t = "19") {
-  const tr = document.createElement("tr");
-  tr.innerHTML =
+  const item = document.createElement("tbody");
+  item.className = "item";
+  item.innerHTML =
+    `<tr>` +
     `<td><input class="d" value="${esc(d)}"></td>` +
     `<td><input class="q" type="number" step="any" value="${q}"></td>` +
     `<td><input class="u" value="${esc(u)}"></td>` +
     `<td><input class="p" type="number" step="any" value="${p}"></td>` +
     `<td><input class="t" type="number" step="any" value="${t}"></td>` +
-    `<td><input class="ps" type="date"></td>` +
-    `<td><input class="pe" type="date"></td>` +
-    `<td><button type="button" class="sm del">✕</button></td>`;
-  tr.querySelector(".del").onclick = () => { tr.remove(); recalc(); };
-  itemsBody.appendChild(tr);
+    `<td><button type="button" class="sm del">✕</button></td>` +
+    `</tr>` +
+    `<tr class="period"><td colspan="6">` +
+    `<button type="button" class="add">+ Period</button>` +
+    `<span class="dates" hidden>Period<input class="ps" type="date">–<input class="pe" type="date">` +
+    `<button type="button" class="sm remove" title="Remove period">✕</button></span>` +
+    `</td></tr>`;
+  item.querySelector(".del").onclick = () => { item.remove(); recalc(); };
+  const add = item.querySelector(".add"), dates = item.querySelector(".dates");
+  const start = item.querySelector(".ps"), end = item.querySelector(".pe");
+  add.onclick = () => { add.hidden = true; dates.hidden = false; start.focus(); };
+  item.querySelector(".remove").onclick = () => {
+    start.value = end.value = "";
+    dates.hidden = true;
+    add.hidden = false;
+    recalc();
+  };
+  itemsTable.appendChild(item);
 }
 function esc(s){ return String(s).replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
 
@@ -209,14 +228,14 @@ function collect() {
     city: g(pfx+".city"), country: g(pfx+".country"),
     vatId: g(pfx+".vatId"), email: g(pfx+".email"),
   });
-  const items = [...itemsBody.querySelectorAll("tr")].map(tr => ({
-    description: tr.querySelector(".d").value,
-    quantity: num(tr.querySelector(".q").value),
-    unit: tr.querySelector(".u").value,
-    unitPrice: num(tr.querySelector(".p").value),
-    taxRate: num(tr.querySelector(".t").value),
-    periodStart: tr.querySelector(".ps").value,
-    periodEnd: tr.querySelector(".pe").value,
+  const items = [...itemsTable.querySelectorAll("tbody.item")].map(item => ({
+    description: item.querySelector(".d").value,
+    quantity: num(item.querySelector(".q").value),
+    unit: item.querySelector(".u").value,
+    unitPrice: num(item.querySelector(".p").value),
+    taxRate: num(item.querySelector(".t").value),
+    periodStart: item.querySelector(".ps").value,
+    periodEnd: item.querySelector(".pe").value,
   }));
   return {
     invoiceNumber: g("invoiceNumber"), issueDate: g("issueDate"), dueDate: g("dueDate"),
