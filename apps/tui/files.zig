@@ -3,6 +3,7 @@ const std = @import("std");
 const zigferd = @import("zigferd");
 const text = @import("text.zig");
 const Editor = @import("Editor.zig");
+const prompt_shell = @import("prompt_shell.zig");
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
 
@@ -355,17 +356,17 @@ test "Ctrl-O suggests the drafts in the folder, newest first" {
         try f.setTimestamps(io, .{ .access_timestamp = .{ .new = t }, .modify_timestamp = .{ .new = t } });
     }
     try h.press(ctrl('o'));
-    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "Angebot.json", "RE-2.json", "RE-1.json" }), try h.editor.draftMatches(a));
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "Angebot.json", "RE-2.json", "RE-1.json" }), try prompt_shell.draftMatches(h.editor, a));
 
     try h.typeText("re");
-    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "RE-2.json", "RE-1.json" }), try h.editor.draftMatches(a));
+    try std.testing.expectEqualDeep(@as([]const []const u8, &.{ "RE-2.json", "RE-1.json" }), try prompt_shell.draftMatches(h.editor, a));
     try h.press(.{ .codepoint = Key.down });
     try h.press(.{ .codepoint = Key.down });
     try std.testing.expectEqualStrings("RE-1.json", try Editor.value(a, &h.editor.prompt_field));
     try h.press(.{ .codepoint = Key.tab });
     try std.testing.expectEqualStrings("RE-2.json", try Editor.value(a, &h.editor.prompt_field));
     // The choice does not narrow the list; only typing does.
-    try std.testing.expectEqual(@as(usize, 2), (try h.editor.draftMatches(a)).len);
+    try std.testing.expectEqual(@as(usize, 2), (try prompt_shell.draftMatches(h.editor, a)).len);
     try h.press(enter);
     try std.testing.expectEqualStrings("RE-2", h.editor.stem.items);
 }

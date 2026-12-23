@@ -8,7 +8,7 @@ pub const Item = struct { period: enum { empty, entered } };
 
 pub const PeriodRow = enum { hidden, shown };
 
-pub const Line = enum { table_row, period_row };
+pub const Section = enum { invoice, seller, buyer, items };
 
 pub const ItemCell = struct { index: usize, column: usize };
 
@@ -58,47 +58,12 @@ pub const Form = struct {
         };
     }
 
-    pub fn lineFor(f: Form, pos: Pos) Line {
-        return switch (f.sections.place(pos)) {
-            .item => |c| if (c.column >= f.table_cols) .period_row else .table_row,
-            .header, .seller, .buyer => .table_row,
-        };
-    }
-
     pub fn periodRow(f: Form, focus: Pos, item_row: usize) PeriodRow {
         if (focus.row == item_row) return .shown;
         return switch (f.items[item_row - f.sections.items_row].period) {
             .entered => .shown,
             .empty => .hidden,
         };
-    }
-
-    pub fn lineOf(f: Form, focus: Pos, pos: Pos) u32 {
-        const place = f.sections.place(pos);
-        const headings_before: usize = switch (place) {
-            .header => 0,
-            .seller => 1,
-            .buyer => 2,
-            .item => 3,
-        };
-        const item_lines_before: usize = switch (place) {
-            .item => 1 + f.periodRowsBefore(focus, pos.row),
-            .header, .seller, .buyer => 0,
-        };
-        const own_period_row: usize = switch (f.lineFor(pos)) {
-            .period_row => 1,
-            .table_row => 0,
-        };
-        return @intCast(pos.row + 1 + 2 * headings_before + item_lines_before + own_period_row);
-    }
-
-    fn periodRowsBefore(f: Form, focus: Pos, row: usize) usize {
-        var n: usize = 0;
-        for (f.sections.items_row..row) |r| n += switch (f.periodRow(focus, r)) {
-            .shown => 1,
-            .hidden => 0,
-        };
-        return n;
     }
 
     pub fn transition(f: Form, pos: Pos, move: Move) Pos {
@@ -195,21 +160,4 @@ test "an item shows its period row while focused or when it has a period" {
     try std.testing.expectEqual(PeriodRow.hidden, f.periodRow(elsewhere, 6));
     try std.testing.expectEqual(PeriodRow.shown, f.periodRow(elsewhere, 7));
     try std.testing.expectEqual(PeriodRow.shown, f.periodRow(.{ .row = 6, .col = 2 }, 6));
-    try std.testing.expectEqual(Line.period_row, f.lineFor(.{ .row = 6, .col = 5 }));
-    try std.testing.expectEqual(Line.table_row, f.lineFor(.{ .row = 6, .col = 4 }));
-}
-
-test "screen lines count headings, blank lines, the column header and shown period rows" {
-    const f = test_form;
-    const elsewhere: Pos = .{ .row = 0 };
-    try std.testing.expectEqual(@as(u32, 1), f.lineOf(elsewhere, .{ .row = 0 }));
-    try std.testing.expectEqual(@as(u32, 5), f.lineOf(elsewhere, .{ .row = 2 }));
-    try std.testing.expectEqual(@as(u32, 14), f.lineOf(elsewhere, .{ .row = 6 }));
-    try std.testing.expectEqual(@as(u32, 15), f.lineOf(elsewhere, .{ .row = 7 }));
-    try std.testing.expectEqual(@as(u32, 16), f.lineOf(elsewhere, .{ .row = 7, .col = 5 }));
-    try std.testing.expectEqual(@as(u32, 17), f.lineOf(elsewhere, .{ .row = 8 }));
-
-    const on_first_item: Pos = .{ .row = 6 };
-    try std.testing.expectEqual(@as(u32, 15), f.lineOf(on_first_item, .{ .row = 6, .col = 6 }));
-    try std.testing.expectEqual(@as(u32, 16), f.lineOf(on_first_item, .{ .row = 7 }));
 }

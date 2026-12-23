@@ -4,7 +4,7 @@ const layout = @import("layout.zig");
 const item_ops = @import("items.zig");
 const Key = vaxis.Key;
 
-pub const Section = enum { invoice, seller, buyer, items };
+pub const Section = layout.Section;
 
 pub const Command = union(enum) {
     help,

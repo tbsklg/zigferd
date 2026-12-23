@@ -7,6 +7,9 @@ const zigferd = @import("zigferd");
 const catalog = zigferd.catalog;
 const text = @import("text.zig");
 const Editor = @import("Editor.zig");
+const prompt_shell = @import("prompt_shell.zig");
+const screen_layout = @import("screen.zig");
+const form_text = @import("form_text.zig");
 const Allocator = std.mem.Allocator;
 const Pos = Editor.Pos;
 const Check = Editor.Check;
@@ -21,12 +24,6 @@ const color = struct {
 };
 
 const label_width = 20;
-const net_width = 12;
-const number_col = 5;
-const item_widths = [_]u16{ 0, 8, 5, 11, 6 };
-/// From this width on, the unit's name is shown next to its code.
-const wide = 100;
-const unit_name_width = 15;
 
 pub fn draw(e: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const a = ctx.arena;
@@ -55,7 +52,7 @@ pub fn draw(e: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     const form_body = e.list.widget();
     const body = switch (e.help) {
         .open => try help(e, a),
-        .closed => if (e.pathPrompt()) |kind| switch (kind) {
+        .closed => if (prompt_shell.pathPrompt(e)) |kind| switch (kind) {
             .open => try draftList(e, a, max.height - 4),
             .save_pdf, .save_json => form_body,
         } else form_body,
@@ -78,85 +75,105 @@ pub fn draw(e: *Editor, ctx: vxfw.DrawContext) Allocator.Error!vxfw.Surface {
     return .{ .size = max, .widget = e.widget(), .buffer = &.{}, .children = children };
 }
 
+const dim: vaxis.Style = .{ .fg = color.hint };
+
 fn lines(e: *Editor, a: Allocator, chk: Check, width: u16) Allocator.Error![]const vxfw.Widget {
-    const lang = e.lang;
-    var out: std.ArrayList(vxfw.Widget) = .empty;
-    const value_width: u16 = if (width >= wide) 40 else 34;
-    const sections = [_]struct { title: text.Text, first: usize, count: usize }{
-        .{ .title = text.section_invoice, .first = 0, .count = Editor.header_fields.len },
-        .{ .title = text.section_seller, .first = Editor.seller_row, .count = Editor.party_len },
-        .{ .title = text.section_buyer, .first = Editor.buyer_row, .count = Editor.party_len },
-    };
-    for (sections) |sec| {
-        try out.append(a, try heading(a, sec.title.in(lang)));
-        for (sec.first..sec.first + sec.count) |row| {
-            const pos: Pos = .{ .row = row };
-            const info = catalog.fieldInfo(Editor.fieldAt(pos));
-            try out.append(a, try flexRow(a, &.{
-                .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "   {s}", .{info.label.in(lang)}), .{}), label_width), 0),
-                .init(try sized(a, try cell(e, a, pos, chk, .form), value_width), 0),
-                .init(try label(a, try std.fmt.allocPrint(a, " {s}", .{try aside(e, a, pos, chk)}), .{ .fg = color.hint }), 1),
-            }));
-        }
-        try out.append(a, try label(a, " ", .{}));
-    }
-
-    try out.append(a, try heading(a, text.section_items.in(lang)));
-    const show_unit_names = width >= wide;
-    const dim: vaxis.Style = .{ .fg = color.hint };
-    var header: std.ArrayList(vxfw.FlexItem) = .empty;
-    try header.append(a, .init(try sized(a, try label(a, "   #", dim), number_col), 0));
-    for (Editor.item_fields[0..Editor.table_cols], item_widths, 0..) |f, w, c| {
-        const name = try label(a, catalog.fieldInfo(f).label.in(lang), dim);
-        if (c == 0) {
-            try header.append(a, .init(name, 1));
-            continue;
-        }
-        const right = c != @backingInt(Editor.I.unit);
-        try header.append(a, .init(try label(a, " ", .{}), 0));
-        try header.append(a, .init(try sized(a, try aligned(a, catalog.fieldInfo(f).label.in(lang), dim, if (right) .right else .left), w), 0));
-        if (c == @backingInt(Editor.I.unit) and show_unit_names) try header.append(a, .init(try sized(a, try label(a, "", dim), unit_name_width), 0));
-    }
-    try header.append(a, .init(try sized(a, try aligned(a, text.net.in(lang), dim, .right), net_width), 0));
-    try out.append(a, try flexRow(a, header.items));
-
-    var tmp: [32]u8 = undefined;
     const form = try e.form(a);
-    for (e.items.items, 0..) |r, i| {
-        const row = Editor.items_row + i;
-        var cells: std.ArrayList(vxfw.FlexItem) = .empty;
-        try cells.append(a, .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "  {d:>2}", .{i + 1}), .{}), number_col), 0));
-        for (item_widths, 0..) |w, c| {
-            const cell_widget = try cell(e, a, .{ .row = row, .col = c }, chk, .table);
-            if (c == 0) {
-                try cells.append(a, .init(cell_widget, 1));
-                continue;
-            }
-            try cells.append(a, .init(try label(a, " ", .{}), 0));
-            try cells.append(a, .init(try sized(a, cell_widget, w), 0));
-            if (c == @backingInt(Editor.I.unit) and show_unit_names) {
-                const code = std.mem.trim(u8, try Editor.value(a, &r.fields[c]), " ");
-                const name = catalog.unitName(if (code.len == 0) "C62" else code, lang) orelse "";
-                try cells.append(a, .init(try sized(a, try label(a, try std.fmt.allocPrint(a, " {s}", .{name}), dim), unit_name_width), 0));
-            }
-        }
-        const net: []const u8 = if (chk.nets[i]) |n| try a.dupe(u8, e.formatAmount(&tmp, n, 2)) else "";
-        try cells.append(a, .init(try sized(a, try aligned(a, net, .{}, .right), net_width), 0));
-        try out.append(a, try flexRow(a, cells.items));
-        switch (form.periodRow(e.focus, row)) {
-            .shown => try out.append(a, try periodRow(e, a, row, chk)),
-            .hidden => {},
-        }
-    }
-    if (e.items.items.len == 0) try out.append(a, try label(a, text.no_items.in(lang), dim));
-    return out.items;
+    const screen_lines = try screen_layout.lines(a, form, e.focus);
+    const columns = screen_layout.columns(width);
+    const out = try a.alloc(vxfw.Widget, screen_lines.len);
+    for (screen_lines, out) |line, *w| w.* = switch (line) {
+        .heading => |s| try heading(a, sectionTitle(s).in(e.lang)),
+        .field => |row| try fieldLine(e, a, .{ .row = row }, chk, screen_layout.fieldValueWidth(width)),
+        .blank => try label(a, " ", .{}),
+        .column_header => try tableLine(a, columns, ColumnHeader{ .lang = e.lang }),
+        .item => |i| try tableLine(a, columns, ItemCells{ .e = e, .index = i, .chk = chk }),
+        .period => |i| try periodRow(e, a, Editor.items_row + i, chk),
+        .no_items => try label(a, text.no_items.in(e.lang), dim),
+    };
+    return out;
 }
 
-const period_label_width = number_col + 12;
+fn sectionTitle(s: screen_layout.Section) text.Text {
+    return switch (s) {
+        .invoice => text.section_invoice,
+        .seller => text.section_seller,
+        .buyer => text.section_buyer,
+        .items => text.section_items,
+    };
+}
+
+fn fieldLine(e: *Editor, a: Allocator, pos: Pos, chk: Check, value_width: u16) Allocator.Error!vxfw.Widget {
+    const info = catalog.fieldInfo(Editor.fieldAt(pos));
+    return flexRow(a, &.{
+        .init(try sized(a, try label(a, try std.fmt.allocPrint(a, "   {s}", .{info.label.in(e.lang)}), .{}), label_width), 0),
+        .init(try sized(a, try cell(e, a, pos, chk, .form), value_width), 0),
+        .init(try label(a, try std.fmt.allocPrint(a, " {s}", .{try aside(e, a, pos, chk)}), .{ .fg = color.hint }), 1),
+    });
+}
+
+fn tableLine(a: Allocator, columns: []const screen_layout.Column, content: anytype) Allocator.Error!vxfw.Widget {
+    var cells: std.ArrayList(vxfw.FlexItem) = .empty;
+    for (columns) |col| {
+        if (col.gap > 0) try cells.append(a, .init(try label(a, " ", .{}), 0));
+        const w = try content.render(a, col);
+        try cells.append(a, switch (col.width) {
+            .fill => .init(w, 1),
+            .fixed => |n| .init(try sized(a, w, n), 0),
+        });
+    }
+    return flexRow(a, cells.items);
+}
+
+fn textAlign(alignment: screen_layout.Alignment) @FieldType(vxfw.Text, "text_align") {
+    return switch (alignment) {
+        .left => .left,
+        .right => .right,
+    };
+}
+
+const ColumnHeader = struct {
+    lang: zigferd.Lang,
+
+    fn render(h: ColumnHeader, a: Allocator, col: screen_layout.Column) Allocator.Error!vxfw.Widget {
+        const title: []const u8 = switch (col.content) {
+            .position => "   #",
+            .field => |f| catalog.fieldInfo(form_text.itemField(f)).label.in(h.lang),
+            .unit_name => "",
+            .net => text.net.in(h.lang),
+        };
+        return aligned(a, title, dim, textAlign(col.alignment));
+    }
+};
+
+const ItemCells = struct {
+    e: *Editor,
+    index: usize,
+    chk: Check,
+
+    fn render(c: ItemCells, a: Allocator, col: screen_layout.Column) Allocator.Error!vxfw.Widget {
+        const row = Editor.items_row + c.index;
+        return switch (col.content) {
+            .position => label(a, try std.fmt.allocPrint(a, "  {d:>2}", .{c.index + 1}), .{}),
+            .field => |f| cell(c.e, a, .{ .row = row, .col = @backingInt(f) }, c.chk, .table),
+            .unit_name => blk: {
+                const code = std.mem.trim(u8, try Editor.value(a, &c.e.items.items[c.index].fields[@backingInt(Editor.I.unit)]), " ");
+                const name = catalog.unitName(if (code.len == 0) "C62" else code, c.e.lang) orelse "";
+                break :blk label(a, try std.fmt.allocPrint(a, " {s}", .{name}), dim);
+            },
+            .net => blk: {
+                var buf: [32]u8 = undefined;
+                const net: []const u8 = if (c.chk.nets[c.index]) |n| try a.dupe(u8, c.e.formatAmount(&buf, n, 2)) else "";
+                break :blk aligned(a, net, .{}, textAlign(col.alignment));
+            },
+        };
+    }
+};
+
+const period_label_width = 17;
 const date_with_cursor_width = 11;
 
 fn periodRow(e: *Editor, a: Allocator, row: usize, chk: Check) Allocator.Error!vxfw.Widget {
-    const dim: vaxis.Style = .{ .fg = color.hint };
     const start: Pos = .{ .row = row, .col = @backingInt(Editor.I.period_start) };
     const end: Pos = .{ .row = row, .col = @backingInt(Editor.I.period_end) };
     return flexRow(a, &.{
@@ -382,7 +399,7 @@ fn help(e: *Editor, a: Allocator) Allocator.Error!vxfw.Widget {
 /// The open prompt's suggestions, scrolled so the picked one is visible.
 fn draftList(e: *Editor, a: Allocator, height: u16) Allocator.Error!vxfw.Widget {
     var items: std.ArrayList(vxfw.FlexItem) = .empty;
-    const matches = try e.draftMatches(a);
+    const matches = try prompt_shell.draftMatches(e, a);
     const title = if (e.drafts.items.len == 0) text.drafts_none else if (matches.len == 0) text.drafts_no_match else text.drafts_title;
     try items.append(a, .init(try heading(a, title.in(e.lang)), 0));
     const rows: usize = height -| 1;
@@ -416,7 +433,7 @@ const Clickable = struct {
         switch (event) {
             .mouse => |m| if (m.type == .press and m.button == .left) switch (self.target) {
                 .field => |pos| try self.editor.click(ctx, pos),
-                .draft => |name| try self.editor.clickDraft(ctx, name),
+                .draft => |name| try prompt_shell.clickDraft(self.editor, ctx, name),
             },
             else => {},
         }

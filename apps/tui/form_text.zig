@@ -6,6 +6,7 @@ const DraftParty = zigferd.DraftParty;
 const DraftItem = zigferd.DraftItem;
 const Lang = zigferd.Lang;
 const Allocator = std.mem.Allocator;
+const date_step = @import("date_step.zig");
 
 pub const H = enum { number, issue_date, due_date, currency, buyer_reference, order_reference, contract_reference, period_start, period_end, note };
 pub const P = enum { name, street, zip, city, country, vat_id, email };
@@ -67,6 +68,45 @@ pub fn fieldsOf(comptime E: type, comptime toField: fn (E) catalog.Field) [std.e
     var out: [std.enums.values(E).len]catalog.Field = undefined;
     for (std.enums.values(E), &out) |e, *f| f.* = toField(e);
     return out;
+}
+
+fn sellerField(f: P) catalog.Field {
+    return partyField(.seller, f);
+}
+
+fn buyerField(f: P) catalog.Field {
+    return partyField(.buyer, f);
+}
+
+pub const header_fields = fieldsOf(H, headerField);
+pub const seller_fields = fieldsOf(P, sellerField);
+pub const buyer_fields = fieldsOf(P, buyerField);
+pub const item_fields = fieldsOf(I, itemField);
+
+pub fn numberStyleOf(f: catalog.Field, lang: Lang) ?catalog.NumberStyle {
+    const kind: NumberKind = switch (f) {
+        .item_quantity, .item_tax_rate => .count,
+        .item_unit_price => .amount,
+        else => return null,
+    };
+    return numberStyle(kind, lang);
+}
+
+pub fn tidy(buf: *[32]u8, f: catalog.Field, typed: []const u8, lang: Lang) ?[]const u8 {
+    const t = std.mem.trim(u8, typed, " \t");
+    if (t.len == 0) return null;
+    const tidied: []const u8 = switch (f) {
+        .issue_date, .due_date, .period_start, .period_end, .item_period_start, .item_period_end => date_step.format(buf[0..10], zigferd.Date.parseInput(t) orelse return null, lang),
+        .currency, .seller_country, .buyer_country, .item_unit => if (t.len <= buf.len) std.ascii.upperString(buf, t) else return null,
+        .item_quantity, .item_unit_price, .item_tax_rate => blk: {
+            const v = (parseNumber(t) catch return null) orelse return null;
+            const h = catalog.toHundredths(v) orelse return null;
+            break :blk catalog.formatHundredths(buf, h, numberStyleOf(f, lang).?);
+        },
+        else => return null,
+    };
+    if (std.mem.eql(u8, tidied, t)) return null;
+    return tidied;
 }
 
 pub fn headerSlot(d: *Draft, h: H) *[]const u8 {
@@ -280,6 +320,18 @@ test "text in a number field is reported with its row and column" {
     const parsed = try toDraft(a, .{ .header = @splat(""), .seller = @splat(""), .buyer = @splat(""), .items = &.{ empty_item, row } });
     try std.testing.expectEqualSlices(NotANumber, &.{.{ .item = 1, .column = .quantity }}, parsed.not_numbers);
     try std.testing.expectEqual(@as(?f64, null), parsed.draft.items[1].quantity);
+}
+
+test "leaving a field tidies dates, codes and numbers, and leaves other text alone" {
+    var buf: [32]u8 = undefined;
+    try std.testing.expectEqualStrings("01.06.2024", tidy(&buf, .issue_date, "1.6.24", .de).?);
+    try std.testing.expectEqualStrings("2024-06-01", tidy(&buf, .item_period_end, "1.6.2024", .en).?);
+    try std.testing.expectEqualStrings("HUR", tidy(&buf, .item_unit, "hur", .de).?);
+    try std.testing.expectEqualStrings("100,50", tidy(&buf, .item_unit_price, "100.5", .de).?);
+    try std.testing.expectEqual(@as(?[]const u8, null), tidy(&buf, .item_tax_rate, "19", .de));
+    try std.testing.expectEqual(@as(?[]const u8, null), tidy(&buf, .issue_date, "soon", .de));
+    try std.testing.expectEqual(@as(?[]const u8, null), tidy(&buf, .note, "anything", .de));
+    try std.testing.expectEqual(@as(?[]const u8, null), tidy(&buf, .currency, "  ", .de));
 }
 
 test "numbers are shown in the form's language" {

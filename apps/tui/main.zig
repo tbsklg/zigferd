@@ -92,4 +92,9 @@ test {
     _ = @import("form_text.zig");
     _ = @import("prompt.zig");
     _ = @import("suggest.zig");
+    _ = @import("form_check.zig");
+    _ = @import("paths.zig");
+    _ = @import("input.zig");
+    _ = @import("prompt_shell.zig");
+    _ = @import("screen.zig");
 }
