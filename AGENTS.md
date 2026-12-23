@@ -10,7 +10,7 @@ Run inside `devenv shell` (Zig 0.17.1).
 ```sh
 zig build test --summary all
 zig build
-zig fmt .
+zig fmt src apps build.zig build.zig.zon
 ```
 
 ## Issues

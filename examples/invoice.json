@@ -1,0 +1,9 @@
+{ "invoiceNumber": "RE-2026-0042", "issueDate": "2026-04-01", "dueDate": "+14",
+  "orderReference": "PO-4711", "contractReference": "V-2025-12",
+  "billingPeriodStart": "01.03.2026", "billingPeriodEnd": "31.03.2026",
+  "seller": { "name": "Muster GmbH", "street": "Musterstr. 1", "zip": "12345", "city": "Berlin", "country": "DE", "vatId": "DE123456789" },
+  "buyer": { "name": "Kunde AG", "street": "Kundenweg 2", "zip": "54321", "city": "Koeln", "country": "DE" },
+  "items": [
+    { "description": "Hosting", "quantity": 3, "unit": "MON", "unitPrice": 50, "taxRate": 19, "periodStart": "01.01.2026", "periodEnd": "31.03.2026" },
+    { "description": "Beratung", "quantity": 10, "unit": "HUR", "unitPrice": 100, "taxRate": 19 }
+  ] }

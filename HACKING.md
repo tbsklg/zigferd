@@ -67,8 +67,31 @@ zig build wasm                    # only web/zigferd.wasm
 zig build lib                     # only zig-out/lib/libzigferd.a + zig-out/include/zigferd.h
 zig build lib -Dlinkage=dynamic   # shared library instead
 zig build test --summary all      # unit tests, plus the C example against the library
-zig fmt .
+zig fmt src apps build.zig build.zig.zon
 ```
+
+## Validate a generated PDF
+
+Unit tests check the structure; the official rules are checked with the
+[Mustang](https://www.mustangproject.org/commandline/) validator. It runs the
+EN 16931 and Factur-X rules on the embedded XML and veraPDF on the PDF/A-3
+part. It needs Java, which devenv does not provide, so take it from Nix for
+the one command:
+
+```sh
+zig build
+./zig-out/bin/zigferd examples/invoice.json /tmp/invoice.pdf
+curl -L -o /tmp/Mustang-CLI-2.27.0.jar https://www.mustangproject.org/deploy/Mustang-CLI-2.27.0.jar
+nix shell nixpkgs#jdk17 -c java -Xmx1G -Dfile.encoding=UTF-8 \
+  -jar /tmp/Mustang-CLI-2.27.0.jar --no-notices --action validate \
+  --source /tmp/invoice.pdf 2>/dev/null > /tmp/report.xml
+```
+
+`examples/invoice.json` uses every optional field. In `/tmp/report.xml`, the
+`<xml>` section must end in `<summary status="valid"/>`; its `<error>` entries
+name the failed rule otherwise. The `<pdf>` section is `invalid` for now:
+fonts are not embedded (ISO 19005-3 6.2.11.4.1) and there is no OutputIntent
+(6.2.4.3), see `src/pdf.zig`.
 
 ## Website
 
