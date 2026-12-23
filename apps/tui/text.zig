@@ -29,6 +29,7 @@ pub const section_seller: Text = .{ .en = "Seller (you)", .de = "Verkäufer (Sie
 pub const section_buyer: Text = .{ .en = "Buyer", .de = "Käufer" };
 pub const section_items: Text = .{ .en = "Items", .de = "Positionen" };
 pub const net: Text = .{ .en = "Net", .de = "Netto" };
+pub const period: Text = .{ .en = "Period", .de = "Zeitraum" };
 pub const no_items: Text = .{ .en = "   No items. Press Ctrl-N to add one.", .de = "   Keine Positionen. Strg-N fügt eine hinzu." };
 
 pub const required: Text = .{ .en = "required", .de = "Pflichtfeld" };

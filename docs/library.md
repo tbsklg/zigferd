@@ -79,11 +79,16 @@ if (status != 0) {
   "dueDate": "2024-06-30",
   "currency": "EUR",
   "buyerReference": "PO-42",
+  "orderReference": "PO-4711",
+  "contractReference": "V-2025-12",
+  "billingPeriodStart": "2024-05-01",
+  "billingPeriodEnd": "2024-05-31",
   "note": "Zahlbar innerhalb von 30 Tagen.",
   "seller": { "name": "Muster GmbH", "street": "Musterstraße 1", "zip": "12345", "city": "Berlin", "country": "DE", "vatId": "DE123456789", "email": "rechnung@muster.de" },
   "buyer":  { "name": "Kunde AG", "street": "Kundenweg 2", "zip": "54321", "city": "Köln", "country": "DE" },
   "items": [
-    { "description": "Beratung", "quantity": 10, "unit": "HUR", "unitPrice": 100.0, "taxRate": 19.0 },
+    { "description": "Beratung", "quantity": 10, "unit": "HUR", "unitPrice": 100.0, "taxRate": 19.0,
+      "periodStart": "2024-05-06", "periodEnd": "2024-05-17" },
     { "description": "Versand",  "quantity": 1,  "unit": "C62", "unitPrice": 15.5,  "taxRate": 7.0 }
   ]
 }
@@ -96,6 +101,11 @@ default rate). Empty strings count as absent.
 
 - Dates are `YYYY-MM-DD`, `DD.MM.YYYY` or `D.M.YY` and must exist. `dueDate`
   may also be `+N`: N days after `issueDate` (payment terms).
+- `billingPeriodStart` / `billingPeriodEnd` give the service period of the
+  whole invoice (§14 Abs. 4 Nr. 6 UStG), `periodStart` / `periodEnd` that of
+  one item. Either end may be left out; the end must not be before the start.
+- `orderReference` and `contractReference` are the buyer's order and contract
+  numbers.
 - `currency` is a 3-letter ISO 4217 code (default `EUR`), `country` a 2-letter
   ISO 3166 code.
 - `unit` is a UN/ECE Rec 20 code (default `C62` = piece; `HUR` = hour,

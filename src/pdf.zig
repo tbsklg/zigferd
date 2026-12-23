@@ -157,6 +157,18 @@ fn layout(a: Allocator, c: *B.Content, inv: model.Invoice) !void {
         try lineFmt(a, c, .regular, 10, margin, y, "Buyer ref:   {s}", .{ref});
         y -= 14;
     }
+    if (inv.order_reference) |ref| {
+        try lineFmt(a, c, .regular, 10, margin, y, "Order no:    {s}", .{ref});
+        y -= 14;
+    }
+    if (inv.contract_reference) |ref| {
+        try lineFmt(a, c, .regular, 10, margin, y, "Contract no: {s}", .{ref});
+        y -= 14;
+    }
+    if (inv.period) |p| {
+        try lineFmt(a, c, .regular, 10, margin, y, "Period:      {s}", .{try periodText(a, p)});
+        y -= 14;
+    }
 
     y -= 14;
     const block_top = y;
@@ -186,6 +198,10 @@ fn layout(a: Allocator, c: *B.Content, inv: model.Invoice) !void {
         try line(c, .regular, 9, col_vat, y, try model.fixed2(a, ln.rate));
         try line(c, .regular, 9, col_net, y, try model.fixed2(a, ln.net));
         y -= 13;
+        if (ln.period) |p| {
+            try lineFmt(a, c, .regular, 8, col_desc + 10, y + 2, "Period: {s}", .{try periodText(a, p)});
+            y -= 11;
+        }
         if (y < last_item_row_y) break; // single-page guard
     }
 
@@ -237,6 +253,16 @@ fn totalLine(a: Allocator, c: *B.Content, y: i32, label: []const u8, cents: i64,
     const f: Font = if (bold) .bold else .regular;
     try line(c, f, 10, col_price - 10, y, label);
     try line(c, f, 10, col_net - 30, y, try std.fmt.allocPrint(a, "{s} {s}", .{ try model.fixed2(a, cents), cur }));
+}
+
+fn periodText(a: Allocator, p: model.Period) Allocator.Error![]const u8 {
+    var start_buf: [10]u8 = undefined;
+    var end_buf: [10]u8 = undefined;
+    return switch (p) {
+        .from => |d| std.fmt.allocPrint(a, "from {s}", .{d.iso8601(&start_buf)}),
+        .until => |d| std.fmt.allocPrint(a, "until {s}", .{d.iso8601(&end_buf)}),
+        .between => |b| std.fmt.allocPrint(a, "{s} - {s}", .{ b.start.iso8601(&start_buf), b.end.iso8601(&end_buf) }),
+    };
 }
 
 fn partyBlock(a: Allocator, c: *B.Content, x: i32, top: i32, title: []const u8, p: model.Party) !void {
@@ -296,4 +322,30 @@ test "pdf builds with header, xref and embedded file" {
     try std.testing.expect(std.mem.indexOf(u8, pdf, "factur-x.xml") != null);
     try std.testing.expect(std.mem.indexOf(u8, pdf, "/EmbeddedFile") != null);
     try std.testing.expect(std.mem.indexOf(u8, pdf, "startxref") != null);
+}
+
+test "period text names open ends" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const mar1: model.Date = .{ .year = 2026, .month = 3, .day = 1 };
+    const mar31: model.Date = .{ .year = 2026, .month = 3, .day = 31 };
+    try std.testing.expectEqualStrings("from 2026-03-01", try periodText(a, .{ .from = mar1 }));
+    try std.testing.expectEqualStrings("until 2026-03-31", try periodText(a, .{ .until = mar31 }));
+    try std.testing.expectEqualStrings("2026-03-01 - 2026-03-31", try periodText(a, .{ .between = .{ .start = mar1, .end = mar31 } }));
+}
+
+test "pdf shows order number, contract number and periods" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const inv = try model.parseJson(a,
+        \\{ "invoiceNumber": "1", "issueDate": "2026-04-01", "orderReference": "PO-4711", "contractReference": "V-2025-12",
+        \\  "billingPeriodStart": "2026-03-01", "billingPeriodEnd": "2026-03-31", "seller": {"name":"S"}, "buyer": {"name":"B"},
+        \\  "items": [{"description":"Hosting","quantity":1,"unitPrice":1,"taxRate":19,"periodStart":"2026-01-01","periodEnd":"2026-03-31"}] }
+    , null);
+    const content = try buildContent(a, inv);
+    for ([_][]const u8{ "Order no:    PO-4711", "Contract no: V-2025-12", "Period:      2026-03-01 - 2026-03-31", "Period: 2026-01-01 - 2026-03-31" }) |text| {
+        try std.testing.expect(std.mem.indexOf(u8, content, text) != null);
+    }
 }
